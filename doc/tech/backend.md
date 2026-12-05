@@ -307,7 +307,7 @@ REST-чтения `uploads/` нет (чип вложения в истории �
 
 Cascade visibility: project/thread list endpoints поддерживают `?include_inherited=true` — возвращает inherited серверы из вышестоящих scope с `is_disabled` флагом. Toggle inherited серверов: `PUT .../mcp-servers/inherited/{sid}/toggle` с `{ disabled: bool }`.
 
-Ограничения: max 5 серверов per scope, transport = http|sse (stdio запрещён), SSRF-защита (private IPs → 400), API key шифруется Fernet, `api_key_hint` хранит маску (первые/последние 4 символа) для отображения.
+Ограничения: max 5 серверов per scope, transport = http|sse (stdio запрещён), SSRF-защита (приватный IP → 422, неразрешимый хост → 400), API key шифруется Fernet, `api_key_hint` хранит маску (первые/последние 4 символа) для отображения.
 
 ### Schemas
 

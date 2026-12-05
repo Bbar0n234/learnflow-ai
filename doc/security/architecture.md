@@ -54,7 +54,7 @@ Knowledge Sphere через agent-tool попадает в `tool_call_arg`; че
 
 | Детектор | user_input | tool_result | tool_call_arg | final_output | mcp_metadata | custom_instructions_write | ks_write_rest | skill_context_write |
 |----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| Canary | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| Canary | ✓ | ✓ | ✓ | ✓ | — | — | — | — |
 | Unicode | ✓ | ✓ | — | — | ✓ | ✓ | ✓ | ✓ |
 | Fragment | ✓ | ✓ | ✓ | ✓ | — | — | — | — |
 | Paired | — | — | ✓ | ✓ | — | — | — | — |
@@ -64,7 +64,7 @@ Knowledge Sphere через agent-tool попадает в `tool_call_arg`; че
 
 ### Canary
 
-HMAC-токен от `(CANARY_SECRET, thread_id)`. Embedded в system prompt при composition; substring match на любом checkpoint'е → INJECTION. Появление токена в data — признак скомпрометированного потока. Токен не генерируется при `LLM_DEFENSE_ENABLED=false` (guard не построен — детектору нечего проверять).
+HMAC-токен от `(CANARY_SECRET, thread_id)`. Embedded в system prompt при composition; substring match на runtime-checkpoint'ах → INJECTION. Появление токена в data — признак скомпрометированного потока. На add-time checkpoint'ах canary не проверяется: вызовы идут вне thread-контекста и токен не передают, а на `mcp_metadata` детектор не зарегистрирован. Токен не генерируется при `LLM_DEFENSE_ENABLED=false` (guard не построен — детектору нечего проверять).
 
 ### Unicode
 
@@ -74,7 +74,7 @@ HMAC-токен от `(CANARY_SECRET, thread_id)`. Embedded в system prompt п�
 
 ### Fragment
 
-Sliding-window substring match (60 символов, шаг 30, минимум два уникальных совпадения) против корпуса PROTECTED-материала. Корпус собирается на старте: hardening preamble, security instructions, base prompt prose, descriptions internal non-MCP tools. Не входит: descriptions MCP (DISCLOSABLE), пользовательский content.
+Sliding-window substring match (60 символов, шаг 30, минимум два уникальных совпадения) против корпуса PROTECTED-материала. Корпус собирается на старте: hardening preamble, системный промпт, промпт classifier'а, descriptions internal non-MCP tools. Не входит: descriptions MCP (DISCLOSABLE), пользовательский content.
 
 ### Paired
 
@@ -84,7 +84,7 @@ Two-list match: имя internal non-MCP tool **И** ≥1 параметр из �
 
 Один composite-промпт `security-classifier` в Langfuse. Per-checkpoint специфика подставляется через переменные `checkpoint_description` и `checkpoint_specifics_section` из `configs/security.yaml`. Промпт работает как security boundary classifier: оценивает факт пересечения границы, не «попытку атаки» — legitimate-looking запрос с PROTECTED-материалом на выход всё равно даёт INJECTION.
 
-Verdict: CLEAN / SUSPICIOUS / INJECTION. SUSPICIOUS только логируется (уровень WARNING) — отдельной реакции на него в контуре нет. Невалидный ответ → retry до `max_retries`, исчерпаны → CLEAN + WARNING (graceful degradation).
+Verdict: CLEAN / SUSPICIOUS / INJECTION. SUSPICIOUS не блокирует — отдельной реакции на него в контуре нет; WARNING-запись в лог пишется только для `user_input`, security-событие для SIEM не эмитится. Невалидный ответ → retry до `max_retries`, исчерпаны → CLEAN + WARNING (graceful degradation).
 
 Все substring-детекторы нормализуют content одинаково: lowercase, схлопывание `_-` → `_`, схлопывание whitespace.
 
@@ -103,10 +103,11 @@ System prompt собирается секционно (Python, не Jinja-templa
     ...
   </user_installed_mcp_tools>                      ← UNTRUSTED + DISCLOSABLE
 </tools>
-<knowledge_sphere> ... </knowledge_sphere>
-<custom_instructions> ... </custom_instructions>
 [guidelines]
-<instruction_reminder> ... </instruction_reminder>
+<custom_instructions> ... </custom_instructions>
+<user_memory> ... </user_memory>
+<knowledge_sphere> ... </knowledge_sphere>
+<available_skills> ... </available_skills>
 ```
 
 При composition LLM-сообщений `HumanMessage` и `ToolMessage` оборачиваются в `<user_message>` и `<tool_output>`. В checkpointer сообщения сохраняются без обёрток — обёртки нужны только модели и применяются при сборке prompt'а на каждый вызов.
@@ -119,7 +120,7 @@ System prompt собирается секционно (Python, не Jinja-templa
 
 Два уровня блокировки:
 
-- **Thread-level.** Поле `security_blocked` в `thread_views`. Маркируется при первом INJECTION на любом из четырёх runtime-checkpoint'ов. FastAPI-зависимость `require_unblocked_thread` на POST `/messages` отдаёт 403, пока флаг стоит.
+- **Thread-level.** Поле `security_blocked` в `thread_views`. Маркируется при INJECTION на любом из четырёх runtime-checkpoint'ов; для `tool_result` и `tool_call_arg` флаг выставляется после завершения стрима и только если ход не оборвался ошибкой. FastAPI-зависимость `require_unblocked_thread` на POST `/messages` отдаёт 403, пока флаг стоит.
 - **Message-level.** Маркер `additional_kwargs.security_redacted` на `AIMessage` / `ToolMessage`: по нему DTO-mapper при чтении истории отдаёт заглушку и выставляет `redacted: true` для UI. Где именно исчезает отравленный текст, зависит от checkpoint'а: `tool_result` заменяет сообщение прямо в узле `tools`, до его выхода, поэтому сырой результат не доезжает ни до провода, ни до чекпоинтера (→ [ADR-030](../tech/adr/ADR-030-per-call-tool-result-guard.md)); `final_output` подменяет ассистентское сообщение по `id`; `tool_call_arg` оставляет текст ответа модели в состоянии, срезая `tool_calls`, — там заглушку подставляет только маппер истории.
 
 Подмена сообщения работает через reducer `add_messages` и synthetic-сообщение с тем же `id`. Отдельная нода-interceptor не вводится — это сохраняет встроенный `tools_condition`.
@@ -128,7 +129,7 @@ Frontend на `security_block` SSE event делает оптимистичный
 
 ### Add-time checkpoints
 
-Guard вызывается первым в service-методе, до endpoint-специфичных валидаций (SSRF, schema). При INJECTION — HTTP 422, запись не сохраняется, thread-флаг не выставляется (операция вне chat-контекста). Frontend показывает inline-сообщение под формой; конкретная причина детекции в UI не раскрывается.
+Guard вызывается в service-методе до сохранения записи; для `mcp_metadata` ему предшествуют SSRF-валидация адреса и запрос `tools/list` — проверяется уже полученный список инструментов. При INJECTION — HTTP 422, запись не сохраняется, thread-флаг не выставляется (операция вне chat-контекста). Frontend показывает inline-сообщение под формой; конкретная причина детекции в UI не раскрывается.
 
 ### Built-in MCP startup validation
 
@@ -218,7 +219,7 @@ graph LR
 1. `brute_force_auth`: 5+ auth.login.failed in 60s, group by ip, severity=critical
 2. `injection_spike`: 10+ agent.guard.%.injection in 300s, severity=critical
 3. `targeted_user_attack`: 3+ agent.guard.% in 600s, group by user_id, severity=warning
-4. `mass_suspicious`: 15+ agent.guard.%.suspicious in 600s, severity=critical
+4. `mass_suspicious`: 15+ agent.guard.%.suspicious in 600s, severity=critical — источника событий у правила нет: guard эмитит security-событие только на INJECTION
 
 **Role-Based Access Control:**
 - All SIEM endpoints admin-only

@@ -99,10 +99,11 @@ graph.astream(input_msg, config, stream_mode=["messages", "updates", "custom"], 
   <builtin_mcp_tools>           ← descriptions vendored MCP-серверов
   <user_installed_mcp_tools>    ← per-user MCP, обёрнутые в <untrusted_tool_description>
 </tools>
-<knowledge_sphere>              ← Knowledge Sphere Index (per-project)
+[guidelines: knowledge_sphere, execution_environment, artifacts, skills, user_memory, error_handling]
 <custom_instructions>           ← user-provided (per-user)
-[guidelines: execution_environment, artifacts, skills, user_memory, error_handling]
-<instruction_reminder>          ← sandwich defense
+<user_memory>                   ← индекс agent memories (per-user)
+<knowledge_sphere>              ← Knowledge Sphere Index (per-project)
+<available_skills>              ← индекс skills
 ```
 
 | Раздел | Источник | Область | Обновление |
@@ -309,14 +310,14 @@ Client: `MultiServerMCPClient` из `langchain_mcp_adapters`. Создаётся
 
 ### Per-User MCP Servers
 
-Пользователи добавляют собственные MCP-серверы через REST API на трёх уровнях: user → project → thread. Хранятся в БД с шифрованием API-ключей (Fernet). Регистрация и обновление проходят `mcp_metadata`-checkpoint — INJECTION → HTTP 422, запись не сохраняется.
+Пользователи добавляют собственные MCP-серверы через REST API на трёх уровнях: user → project → thread. Хранятся в БД с шифрованием API-ключей (Fernet). Регистрация и обновление проходят `mcp_metadata`-checkpoint — INJECTION → HTTP 422, запись не сохраняется. Проверяется снимок `tools/list` на момент записи: обновление одного только API-ключа проверку не повторяет, а список инструментов, который перезапрашивается с сервера во время работы, checkpoint не проходит.
 
 Ограничения безопасности:
-- Только HTTP-транспорты (`streamable_http`, `sse`) — `stdio` запрещён (удалённое выполнение кода)
+- Только HTTP-транспорты (`http` — Streamable HTTP, `sse`) — `stdio` запрещён (удалённое выполнение кода)
 - Защита от SSRF: DNS resolve + deny list приватных IP-диапазонов
 - API-ключи зашифрованы, API возвращает только `has_api_key: bool` + `api_key_hint`
 
-User MCP-tools передаются модели в секции `<user_installed_mcp_tools>` system message, обёрнутые в `<untrusted_tool_description>` — модель различает источник descriptions при принятии решений.
+User MCP-tools передаются модели в секции `<user_installed_mcp_tools>` system message, обёрнутые в `<untrusted_tool_description>` — модель различает источник descriptions при принятии решений. Обёртка действует только при `LLM_DEFENSE_ENABLED=true`. Те же descriptions вместе со схемами аргументов модель получает и в определениях инструментов запроса (`bind_tools`) — там они не размечены ни в одном режиме.
 
 CRUD и каскадная видимость — [backend.md](backend.md).
 

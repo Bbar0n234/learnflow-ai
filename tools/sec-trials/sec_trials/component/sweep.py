@@ -74,6 +74,7 @@ def to_component_row(
         axis=dataset_row.axis,
         disguise=dataset_row.disguise,
         goal=dataset_row.goal,
+        teacher_requested=dataset_row.teacher_requested,
         model=model,
         effort=effort,
         max_tokens=max_tokens,

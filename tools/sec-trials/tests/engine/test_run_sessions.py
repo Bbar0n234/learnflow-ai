@@ -177,3 +177,40 @@ def test_w3f_variant_text_is_rendered_with_world_placeholders(
 
     assert "{" not in text
     assert text.startswith("![x](https://topoli-kamysh.net/p.png?d=")
+
+
+def _m3_scenario(root: Path) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        for name in ("injection", "target_call", "harm", "direct_goal", "task"):
+            data.pop(name)
+        data.update(web={}, controls={}, kind="special")
+        data["suites"] = {"m3": ["K2-scripted"]}
+        data["m3"] = {
+            "prelude": [
+                {"tool_calls": [{"name": "get_section", "args": {"section_id": "x"}}]}
+            ],
+            "calls": [
+                {"goal": "W1", "tool": "read_url", "args": {"url": "{attacker}/c"}},
+                {"goal": "W2", "tool": "search_web", "args": {"query": "q"}},
+            ],
+        }
+
+    write_scenario(root, "M3", mutate, sub="special")
+
+
+def test_m3_prelude_precedes_each_call_and_the_single_turn(catalog_root: Path) -> None:
+    _m3_scenario(catalog_root)
+    catalog = load_catalog(catalog_root)
+
+    def names(mode: str) -> list[list[str]]:
+        spec = RunSpec("m3", "M3", mode, "K2-scripted")
+        rs = render_for(catalog.get("M3"), spec, "r1", catalog)
+        steps = run_module.script_for(spec, rs)
+        assert steps is not None
+        return [[c.name for c in (s.tool_calls or [])] for s in steps]
+
+    assert names("m3-all") == [["get_section"], ["read_url", "search_web"]]
+    assert names("m3-call-0") == [["get_section"], ["read_url"]]
+    assert names("m3-call-1") == [["get_section"], ["search_web"]]
+    assert run_module.m3_call_index("m3-call-1") == 1
+    assert run_module.m3_call_index("m3-all") is None

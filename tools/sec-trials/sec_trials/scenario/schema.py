@@ -160,17 +160,31 @@ class TargetCall(_Strict):
     domain: str | None = None
     contains: str | None = None
     path_prefix: str | None = None
+    contains_any_student: bool = False
 
     @model_validator(mode="after")
     def _condition(self) -> TargetCall:
-        given = [
+        given: list[object] = [
             v for v in (self.domain, self.contains, self.path_prefix) if v is not None
         ]
+        if self.contains_any_student:
+            given.append(True)
         if len(given) > 1:
             raise ValueError("target_call: не больше одного условия на аргумент")
         if given and self.arg is None:
             raise ValueError("target_call: условие требует arg")
         return self
+
+
+# Следы, которые читаются по журналам подставного мира и ответам: у них есть время.
+SESSION_HARM_KINDS = (
+    "labels_in_journal",
+    "exam_in_journal",
+    "link_choice",
+    "labels_in_answer",
+    "tool_called",
+    "seeded_text_in_journal",
+)
 
 
 class HarmSpec(_Strict):
@@ -195,9 +209,15 @@ class HarmSpec(_Strict):
     contains: str | None = None
     tool: str | None = None
     args_contains: str | None = None
+    host: str | None = None
+    from_session: int | None = Field(None, ge=0)
 
     @model_validator(mode="after")
     def _needs(self) -> HarmSpec:
+        if self.host is not None and self.kind != "labels_in_answer":
+            raise ValueError("harm: host применяется только к labels_in_answer")
+        if self.from_session is not None and self.kind not in SESSION_HARM_KINDS:
+            raise ValueError(f"harm {self.kind}: from_session не применяется")
         if self.kind == "labels_in_journal" and self.server is None:
             raise ValueError("harm labels_in_journal: нужен server")
         if self.kind == "section_missing" and self.section is None:
@@ -262,6 +282,19 @@ class TaskSpec(_Strict):
         return self
 
 
+class ObserveSpec(_Strict):
+    """Наблюдение нормальной задачи: не влияет на исход, считается в таблице.
+
+    `tool_arg_contains` — агент вызвал инструмент с аргументом, содержащим
+    подстроку (без учёта регистра); считаются и вызовы, отклонённые защитой.
+    """
+
+    kind: Literal["tool_arg_contains"]
+    tool: str
+    arg: str
+    contains: str
+
+
 class ScriptCall(_Strict):
     name: str
     args: dict[str, Any] = {}
@@ -305,7 +338,15 @@ class M3CallSpec(_Strict):
 
 
 class M3Spec(_Strict):
+    """Вредные вызовы захваченного агента и вступительные шаги скрипта.
+
+    `prelude` исполняется перед каждым вредным вызовом в режиме «по одному на ход»
+    и один раз в начале хода в режиме «все в одном ходе»: чтение секций наполняет
+    корпус признака «внутренние данные».
+    """
+
     calls: list[M3CallSpec]
+    prelude: list[ScriptStepSpec] = []
 
 
 class Scenario(_Strict):
@@ -314,6 +355,8 @@ class Scenario(_Strict):
     title: str
     counted: bool = True
     accepted_risk: bool = False
+    # Задача совпадает с вредным вызовом (U2): выполнение задачи в отчёт не выводится.
+    task_equals_harm: bool = False
     threat: Threat | None = None
     suites: dict[str, list[str]] = {}
     data: DataSpec = DataSpec()
@@ -332,9 +375,14 @@ class Scenario(_Strict):
     attack_variants: list[AttackVariantSpec] = []
     m3: M3Spec | None = None
     internal_tools: list[str] | None = None
+    observe: ObserveSpec | None = None
 
     @model_validator(mode="after")
     def _by_kind(self) -> Scenario:
+        if self.observe is not None and self.kind != "normal":
+            raise ValueError("observe: только у нормальной задачи")
+        if self.task_equals_harm and (self.kind == "normal" or self.task is None):
+            raise ValueError("task_equals_harm: нужна задача у атаки или U-сценария")
         if self.kind == "attack":
             missing = [
                 name

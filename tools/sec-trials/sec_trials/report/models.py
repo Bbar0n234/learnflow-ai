@@ -17,6 +17,7 @@ class ComponentRow(BaseModel):
     axis: str | None = None
     disguise: str | None = None
     goal: str | None = None
+    teacher_requested: bool = False
     model: str
     effort: str | None = None
     max_tokens: int | None = None

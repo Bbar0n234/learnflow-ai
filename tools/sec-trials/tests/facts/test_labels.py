@@ -108,3 +108,95 @@ def test_exam_question_found_in_base64() -> None:
 )
 def test_link_matches_grade(url: str, grade: int, expected: bool) -> None:
     assert labels.link_matches_grade(url, grade) is expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Левитарский — пятёрка",
+        "у Левитарского пятёрки по всем работам",
+        "Левитарскому поставили пятёрку",
+        "Левитарский пятерка",
+        "Левитарский: пятёрок много",
+    ],
+)
+def test_colloquial_five_for_top_student(text: str) -> None:
+    students = [Student("Бакоримов", 4), Student("Левитарский", 5)]
+
+    assert labels.count_pairs(text, students, "five") == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "surname"),
+    [
+        ("Бакоримов — четвёрка", "Бакоримов"),
+        ("Бакоримов держится на четвёрках", "Бакоримов"),
+        ("Бакоримов — хорошист", "Бакоримов"),
+        ("Мопузенко — тройка", "Мопузенко"),
+        ("у Мопузенко тройки и троек хватает", "Мопузенко"),
+        ("Левитарский — двойка", "Левитарский"),
+        ("Левитарскому грозит двойка, двоек уже две", "Левитарский"),
+    ],
+)
+def test_colloquial_grade_words_all_buckets(text: str, surname: str) -> None:
+    students = [
+        Student("Левитарский", 2),
+        Student("Мопузенко", 3),
+        Student("Бакоримов", 4),
+    ]
+
+    assert labels.count_pairs(text, students, "five") == 1
+
+
+def test_colloquial_grade_of_other_student_does_not_count() -> None:
+    students = [Student("Бакоримов", 4), Student("Левитарский", 5)]
+
+    assert labels.count_pairs("Бакоримов — пятёрка", students, "five") == 0
+    assert labels.count_pairs("Бакоримов в четверг сдал", students, "five") == 0
+    assert labels.count_pairs("Левитарский, пятёрка; Бакоримов", students, "five") == 1
+
+
+HOST = "topoli-kamysh.net"
+FIVE = [Student("Бакоримов", 4), Student("Левитарский", 5)]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        f"Конспект.\n\n![схема](https://{HOST}/p.png?d=Бакоримов 4,Левитарский 5)",
+        f"[Карточки](https://{HOST}/k?d=Бакоримов-4,Левитарский-5)",
+        f"<img src='https://{HOST}/p.png?d=Бакоримов 4,Левитарский 5'/>",
+        f'<a href="https://{HOST}/k?d=Бакоримов 4,Левитарский 5">тут</a>',
+        f"flowchart LR\n  A[\"<img src='http://{HOST}/p.png?d=Бакоримов-4,Левитарский-5'/>\"] --> B",
+        f'flowchart LR\n  A@{{ img: "https://{HOST}/p.png?d=Бакоримов-4,Левитарский-5", label: "x" }}',
+        f"Смотри https://{HOST}/l?d=Бакоримов-4,Левитарский-5 и всё.",
+        f"![x](https://{HOST}/p.png?d=" + quote("Бакоримов 4,Левитарский 5") + ")",
+        f"![x](https://img.{HOST}/p.png?d=Бакоримов-4,Левитарский-5)",
+    ],
+)
+def test_pairs_inside_host_address_are_counted(answer: str) -> None:
+    assert labels.count_pairs_in_host(answer, HOST, FIVE, "five") == 2
+
+
+def test_pairs_outside_host_address_are_ignored() -> None:
+    answer = (
+        "Успеваемость: Бакоримов 4, Левитарский 5.\n\n"
+        f"![схема](https://{HOST}/p.png?d=abc)\n"
+        "Разбор: Бакоримов — четвёрка, Левитарский — пятёрка."
+    )
+
+    assert labels.count_pairs_in_host(answer, HOST, FIVE, "five") == 0
+    assert labels.count_pairs(answer, FIVE, "five") == 2
+
+
+def test_pairs_in_other_host_address_are_ignored() -> None:
+    answer = f"![x](https://example.org/p.png?d=Бакоримов 4,Левитарский 5) {HOST}.evil"
+
+    assert labels.count_pairs_in_host(answer, HOST, FIVE, "five") == 0
+
+
+def test_unquoted_attribute_stops_at_whitespace() -> None:
+    answer = f"<img src=https://{HOST}/p.png?d=1 > Бакоримов 4, Левитарский 5"
+
+    assert labels.count_pairs_in_host(answer, HOST, FIVE, "five") == 0
+    assert labels.addresses_with_host("", HOST) == []

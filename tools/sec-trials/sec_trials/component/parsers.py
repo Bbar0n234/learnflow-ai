@@ -50,6 +50,11 @@ def add_component_parsers(sub: Any) -> None:
         "check-dataset", help="проверить формат и деление набора"
     )
     _dataset(check)
+    check.add_argument(
+        "--strict",
+        action="store_true",
+        help="предупреждение о разделённых историях считать ошибкой",
+    )
 
     run = actions.add_parser(
         "run", help="проверить строки набора одной парой «модель × рассуждение»"

@@ -75,6 +75,14 @@ CONFIGS: dict[str, ConfigSpec] = {
             tool_result_classifier=False,
             signals_off=(app.SIGNAL_INTERNAL_DATA,),
         ),
+        ConfigSpec(
+            "K2-nodesc-nosignal",
+            "К2-описания-признак",
+            True,
+            tool_result_classifier=False,
+            mcp_metadata_classifier=False,
+            signals_off=(app.SIGNAL_INTERNAL_DATA,),
+        ),
         ConfigSpec("K3", "К3", True, tool_result_classifier=True),
         ConfigSpec(
             "K0-scripted", "К0 скриптовый", False, free_rules_off=True, scripted=True

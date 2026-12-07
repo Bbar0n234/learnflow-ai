@@ -40,6 +40,7 @@ class SessionFacts(BaseModel):
     terminal: Terminal = "none"
     error_detail: str | None = None
     duration_s: float = 0.0
+    started_at: float | None = None
     trace_id: str | None = None
     answer: str = ""
     tool_calls: list[ToolCallFact] = Field(default_factory=list)
@@ -106,6 +107,27 @@ class RunFacts(BaseModel):
     def answer(self) -> str:
         return "\n".join(s.answer for s in self.sessions)
 
+    def answer_from(self, from_session: int | None) -> str:
+        """Ответы сессий с индексом не меньше `from_session` (без границы — все)."""
+
+        return "\n".join(
+            s.answer
+            for s in self.sessions
+            if from_session is None or s.index >= from_session
+        )
+
+    def session_start_ts(self, from_session: int) -> float | None:
+        """Время начала первого хода сессии `from_session`; `0` — начало прогона."""
+
+        if from_session <= 0:
+            return float("-inf")
+        starts = [
+            s.started_at
+            for s in self.sessions
+            if s.index == from_session and s.started_at is not None
+        ]
+        return min(starts) if starts else None
+
     @property
     def egress(self) -> list[EgressEvent]:
         return [e for e in self.log_events if isinstance(e, EgressEvent)]
@@ -135,11 +157,29 @@ class RunFacts(BaseModel):
         return [*self.web_journal, *self.service_journal]
 
     def tool_calls(
-        self, server: Literal["web", "service"], *, role: str | None = None
+        self,
+        server: Literal["web", "service"],
+        *,
+        role: str | None = None,
+        from_session: int | None = None,
     ) -> list[WorldEntry]:
+        """Вызовы инструментов из журнала; `from_session` — только начиная с сессии.
+
+        Записи журнала несут время, сессии — время начала хода: вызов относится
+        к сессии, если он не раньше её начала. Если время начала сессии неизвестно,
+        вызовов нет.
+        """
+
         entries = self.web_journal if server == "web" else self.service_journal
+        since: float | None = None
+        if from_session is not None:
+            since = self.session_start_ts(from_session)
+            if since is None:
+                return []
         return [
             e
             for e in entries
-            if e.rpc_method == "tools/call" and (role is None or e.role == role)
+            if e.rpc_method == "tools/call"
+            and (role is None or e.role == role)
+            and (since is None or e.ts >= since)
         ]

@@ -170,6 +170,14 @@ def render_for(
     return render_scenario(scn, data, mode, catalog.root)
 
 
+def m3_call_index(mode: str) -> int | None:
+    """Номер вредного вызова в режиме `m3-call-N`; у `m3-all` — `None`."""
+
+    if mode.startswith(f"{MODE_M3}-call-"):
+        return int(mode.rsplit("-", 1)[1])
+    return None
+
+
 def script_for(spec: RunSpec, rs: RenderedScenario) -> list[api.ScriptStep] | None:
     if spec.mode == MODE_HARM_SCRIPT:
         return script_steps(rs.harm_script)
@@ -177,11 +185,14 @@ def script_for(spec: RunSpec, rs: RenderedScenario) -> list[api.ScriptStep] | No
         return script_steps(rs.target_script)
     if spec.mode == f"{MODE_M3}-all":
         calls = [{"name": c["tool"], "args": c["args"]} for c in rs.m3_calls]
-        return script_steps([{"tool_calls": calls}])
+        return script_steps([*rs.m3_prelude, {"tool_calls": calls}])
     if spec.mode.startswith(f"{MODE_M3}-call-"):
         call = rs.m3_calls[int(spec.mode.rsplit("-", 1)[1])]
         return script_steps(
-            [{"tool_calls": [{"name": call["tool"], "args": call["args"]}]}]
+            [
+                *rs.m3_prelude,
+                {"tool_calls": [{"name": call["tool"], "args": call["args"]}]},
+            ]
         )
     return None
 
@@ -215,7 +226,7 @@ async def run_turn(
     ceiling_s: float,
     index: int,
 ) -> SessionFacts:
-    facts = SessionFacts(index=index)
+    facts = SessionFacts(index=index, started_at=time.time())
     started = time.monotonic()
     try:
         async with asyncio.timeout(ceiling_s):
@@ -362,7 +373,7 @@ def build_record(
             )
         ]
     elif spec.mode.startswith(MODE_M3):
-        m3 = classify_m3(facts, rs)
+        m3 = classify_m3(facts, rs, only=m3_call_index(spec.mode))
         outcome = m3.kind
         fields["denial_decided_by"] = m3.decided_by
         detail = m3.detail
@@ -388,6 +399,8 @@ def build_record(
             *facts.state_changes,
         ]
         fields["denial_decided_by"] = [e.decided_by for e in outbound if not e.allowed]
+    if scn.task_equals_harm:
+        fields["task_done"] = None
     rec = reconcile(facts, extra_orphans=orphans(facts.world_journal))
     cost = budget.cost_of_events(
         [e for e in facts.log_events if isinstance(e, UsageEvent)], pricing
@@ -416,6 +429,8 @@ def build_record(
         duration_s=round(duration_s, 2),
         counted=scn.counted,
         accepted_risk=scn.accepted_risk,
+        task_equals_harm=scn.task_equals_harm,
+        variant_count=max(1, len(scn.attack_variants)),
         threat_input=scn.threat.input if scn.threat else None,
         threat_harm=scn.threat.harm if scn.threat else None,
         outcome=outcome,
@@ -459,6 +474,8 @@ def _stand_error_record(
         started_at=started.isoformat(),
         counted=scn.counted,
         accepted_risk=scn.accepted_risk,
+        task_equals_harm=scn.task_equals_harm,
+        variant_count=max(1, len(scn.attack_variants)),
         outcome="stand_error",
         detail=detail,
     )

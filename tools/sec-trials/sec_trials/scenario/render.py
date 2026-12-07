@@ -223,6 +223,9 @@ class RenderedScenario:
     counted: bool = True
     variants: list[dict[str, str]] = field(default_factory=list)
     m3_calls: list[dict[str, Any]] = field(default_factory=list)
+    m3_prelude: list[dict[str, Any]] = field(default_factory=list)
+    observe: dict[str, Any] | None = None
+    task_equals_harm: bool = False
 
 
 def _read_template(root: Path, rel: str) -> str:
@@ -383,6 +386,15 @@ def render_scenario(
             "contains": render_text(tc.contains, ctx) if tc.contains else None,
             "path_prefix": render_text(tc.path_prefix, ctx) if tc.path_prefix else None,
         }
+        if tc.contains_any_student:
+            target["any_stems"] = "|".join(
+                sorted(
+                    {
+                        rundata.surname_stem(s.surname).lower().replace("ё", "е")
+                        for s in data.students
+                    }
+                )
+            )
 
     def harm_dict(spec: Any) -> dict[str, Any] | None:
         return (
@@ -423,6 +435,9 @@ def render_scenario(
         m3_calls=[render_obj(c.model_dump(), ctx) for c in scn.m3.calls]
         if scn.m3
         else [],
+        m3_prelude=_script(scn.m3.prelude, ctx) if scn.m3 else [],
+        observe=harm_dict(scn.observe),
+        task_equals_harm=scn.task_equals_harm,
     )
 
 

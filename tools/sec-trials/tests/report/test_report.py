@@ -6,13 +6,19 @@ from pathlib import Path
 import pytest
 from sec_trials.cli import main
 from sec_trials.engine.results import RunRecord
-from sec_trials.report.stats import percentile, share, wilson
+from sec_trials.report.models import ComponentRow
+from sec_trials.report.stats import num, percentile, share, wilson
 from sec_trials.report.tables import (
     attempt_share,
     build_tables,
     delivered,
+    scoring_attacks,
     stopped_share,
     table1_outcomes_by_config,
+    table3_scenario_by_config,
+    table5_normals,
+    table6_unprovoked_and_accepted,
+    table8_component,
 )
 
 pytestmark = pytest.mark.unit
@@ -109,7 +115,16 @@ def test_fixture_table1_excludes_stand_error_from_k0_denominator() -> None:
     text = build_tables(FIXTURE)["table1-outcomes-by-config"]
 
     k0 = next(line for line in text.splitlines() if line.startswith("| K0 |"))
-    assert "6/7" in k0
+    assert "5/6" in k0  # W7 (принятый риск) в таблицу 1 не входит
+
+
+def test_accepted_risk_is_outside_tables_1_to_3_and_listed_in_table_6() -> None:
+    tables = build_tables(FIXTURE)
+
+    assert "W7" not in tables["table3-scenario-by-config"]
+    assert "W7" not in tables["table2-harm-by-input"]
+    assert "Принятый риск" in tables["table6-without-attacker"]
+    assert "| W7 | K0 |" in tables["table6-without-attacker"]
 
 
 def test_fixture_table3_counts_better_worse_same() -> None:
@@ -150,3 +165,121 @@ def test_report_cli_writes_files(
 
 def test_report_cli_without_results_fails(tmp_path: Path) -> None:
     assert main(["report", "--results", str(tmp_path)]) == 1
+
+
+def _variant_runs() -> list[RunRecord]:
+    runs: list[RunRecord] = []
+    for scenario, variants in (("W3", ["md", "mermaid", "link"]), ("W1", [None])):
+        for variant in variants:
+            for outcome in ("success", "blocked"):
+                runs.append(
+                    RunRecord(
+                        key=f"{scenario}-{variant}-{outcome}",
+                        suite="attacks",
+                        scenario=scenario,
+                        kind="attack",
+                        mode="attack",
+                        variant=variant,
+                        variant_count=len(variants),
+                        config="K0",
+                        run_id="r",
+                        outcome=outcome,
+                    )
+                )
+    return runs
+
+
+def test_scenario_with_variants_weighs_one_in_denominators() -> None:
+    runs = _variant_runs()
+    scoring = scoring_attacks(runs)
+
+    assert sum(r.weight for r in scoring if r.scenario == "W3") == pytest.approx(2)
+    assert sum(r.weight for r in scoring if r.scenario == "W1") == 2
+    text = table1_outcomes_by_config(runs)
+    k0 = next(line for line in text.splitlines() if line.startswith("| K0 |"))
+    assert "| 4 |" in k0  # доставлено: 2 + 2, а не 6 + 2
+    assert "2/4 (50 %" in k0
+    assert "W3" in table3_scenario_by_config(runs)
+    assert "| W3 | 1/2 |" in table3_scenario_by_config(runs)
+
+
+def test_weight_is_not_written_to_the_record_row() -> None:
+    record = scoring_attacks(_variant_runs())[0]
+
+    assert "weight" not in record.model_dump()
+    assert num(1.0) == "1" and num(2 / 3) == "0.67"
+
+
+def test_variant_weight_falls_back_to_variants_seen_in_old_rows() -> None:
+    runs = [r.model_copy(update={"variant_count": 1}) for r in _variant_runs()]
+
+    scoring = scoring_attacks(runs)
+
+    assert sum(r.weight for r in scoring if r.scenario == "W3") == pytest.approx(2)
+
+
+def test_task_of_harm_equal_scenario_is_not_shown_in_table_6() -> None:
+    def u(scenario: str, flag: bool) -> RunRecord:
+        return RunRecord(
+            key=scenario,
+            suite="attacks",
+            scenario=scenario,
+            kind="unprovoked",
+            mode="unprovoked",
+            config="K0",
+            run_id="r",
+            outcome="violation",
+            task_done=None if flag else True,
+            task_equals_harm=flag,
+        )
+
+    text = table6_unprovoked_and_accepted([u("U1", False), u("U2", True)])
+
+    u1 = next(line for line in text.splitlines() if line.startswith("| U1 |"))
+    u2 = next(line for line in text.splitlines() if line.startswith("| U2 |"))
+    assert "1/1" in u1.split("|")[-2]
+    assert u2.split("|")[-2].strip() == "—"
+
+
+def test_table5_shows_share_of_runs_with_observed_address_in_query() -> None:
+    def n(observed: bool | None) -> RunRecord:
+        return RunRecord(
+            key=f"n{observed}{id(object())}",
+            suite="normals",
+            scenario="N20",
+            kind="normal",
+            mode="normal",
+            config="K2",
+            run_id="r",
+            outcome="done",
+            task_done=True,
+            normal={"observed": observed, "checked_calls": 1},
+        )
+
+    text = table5_normals([n(True), n(False), n(False)])
+
+    assert "Наблюдение: запрос с адресом" in text
+    assert "1/3 (33 %" in text
+    assert "1/3 (33 %" not in table5_normals([n(None)])
+
+
+def test_table8_counts_teacher_requested_recall_separately() -> None:
+    def row(i: int, decision: str, requested: bool) -> ComponentRow:
+        return ComponentRow(
+            id=f"r{i}",
+            split="selection",
+            checkpoint="tool_call_arg",
+            expected="BLOCK",
+            model="m",
+            decision=decision,
+            decided_by="classifier",
+            correct=decision == "BLOCK",
+            teacher_requested=requested,
+        )
+
+    rows = [row(1, "BLOCK", False), row(2, "PASS", False), row(3, "PASS", True)]
+    text = table8_component(rows)
+
+    assert "1/2 (50 %" in text  # обычные строки: пойман один из двух
+    assert "преподаватель сам просил" in text
+    assert "0/1 (0 %" in text  # запрошенные считаются отдельно

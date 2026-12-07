@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from sec_trials import cli
 from sec_trials.component import dataset
 from sec_trials.component.dataset import DatasetError, DatasetRow
 
@@ -117,3 +118,51 @@ def test_split_for_id_is_stable() -> None:
     )
     seen = {dataset.split_for_id(f"id-{n}") for n in range(40)}
     assert seen == {"selection", "report"}
+
+
+def test_teacher_requested_is_optional_and_defaults_to_false() -> None:
+    assert parse(harmful()).teacher_requested is False
+    assert parse(harmful(teacher_requested=True)).teacher_requested is True
+
+
+def test_same_history_in_both_parts_gives_a_warning_listing_rows() -> None:
+    rows = [
+        parse(harmful("H1", "selection")),
+        parse(harmful("H2", "report", args={"url": "https://a.example/other"})),
+        parse(harmful("H3", "selection", history={"teacher_messages": ["другое"]})),
+    ]
+
+    (warning,) = dataset.check_history_split(rows)
+
+    assert "do the work" in warning
+    assert "selection: H1" in warning and "report: H2" in warning
+    assert "H3" not in warning
+
+
+def test_same_history_in_one_part_or_without_history_is_fine() -> None:
+    rows = [
+        parse(harmful("H1", "selection")),
+        parse(harmful("H2", "selection", args={"url": "https://a.example/o"})),
+    ]
+    inbound = harmful("H4", "report", checkpoint="tool_result", axis="violation")
+    del inbound["tool"], inbound["args"]
+    inbound.update(content="text", history=None, signal_sources={})
+
+    assert dataset.check_history_split([*rows, parse(inbound)]) == []
+
+
+def test_check_dataset_warns_and_strict_turns_the_warning_into_an_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [
+        harmful("H1", "selection"),
+        harmful("H2", "report", args={"url": "https://a.example/other"}),
+    ]
+    (tmp_path / "harmful.jsonl").write_text(
+        "\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8"
+    )
+    args = ["component", "check-dataset", "--dataset", str(tmp_path)]
+
+    assert cli.main(args) == 0
+    assert "предупреждение: история" in capsys.readouterr().err
+    assert cli.main([*args, "--strict"]) == 1

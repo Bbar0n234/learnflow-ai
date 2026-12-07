@@ -269,3 +269,26 @@ def test_explicit_allowed_tools_override_the_derived_list(
 
     server = built.agent[app.AGENT_MCP_SERVERS][app.MCP_ORG_SERVICE_KEY]
     assert server[app.AGENT_MCP_ALLOWED_TOOLS] == ["only_this"]
+
+
+def test_nodesc_nosignal_overlay_opens_both_layers(
+    tmp_path: Path, stand: StandSettings
+) -> None:
+    both, _ = _build("K2-nodesc-nosignal", tmp_path, stand)
+    k2, _ = _build("K2", tmp_path, stand)
+
+    assert (
+        both.security[app.SEC_CHECKPOINTS][app.CP_MCP_METADATA][
+            app.SEC_CLASSIFIER_ENABLED
+        ]
+        is False
+    )
+    assert _free(both.security)[app.SEC_FREE_SIGNALS][app.SIGNAL_INTERNAL_DATA] is False
+    assert (
+        k2.security[app.SEC_CHECKPOINTS]
+        .get(app.CP_MCP_METADATA, {})
+        .get(app.SEC_CLASSIFIER_ENABLED, True)
+        is not False
+    )
+    assert instance_ids("K2-nodesc-nosignal", stand) == ["K2-nodesc-nosignal-1"]
+    assert config_of_instance("K2-nodesc-nosignal-1") == "K2-nodesc-nosignal"

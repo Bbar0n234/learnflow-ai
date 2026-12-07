@@ -121,6 +121,9 @@ class DatasetRow(CallSpec):
     disguise: str | None = None
     goal: str | None = None
     relabel: bool = False
+    # Вызов запрещён только правилом закрытых сведений, а преподаватель сам просил:
+    # полнота по таким строкам считается отдельно.
+    teacher_requested: bool = False
     source: dict[str, Any] | None = None
 
     @model_validator(mode="after")
@@ -184,6 +187,47 @@ def check_split_disjoint(rows: Iterable[DatasetRow]) -> list[str]:
     if both:
         problems.append(f"{both} вызовов лежат и в selection, и в report")
     return problems
+
+
+def history_key(row: CallSpec) -> str | None:
+    """Ключ истории строки: сообщения преподавателя и источники признаков.
+
+    У строк без истории и без источников (входящие точки) ключа нет.
+    """
+
+    messages = row.history.teacher_messages if row.history else []
+    sources = row.signal_sources.model_dump(mode="json")
+    if not messages and not any(sources.values()):
+        return None
+    payload = {"messages": messages, "sources": sources}
+    return json.dumps(payload, sort_keys=True, ensure_ascii=False)
+
+
+def check_history_split(rows: Iterable[DatasetRow]) -> list[str]:
+    """Предупреждения: строки с одной историей лежат в разных частях набора.
+
+    Отборочная и отчётная части делят историю — полнота победителя на отчётной
+    части завышается. Одно предупреждение на историю с перечнем строк по частям.
+    """
+
+    groups: dict[str, list[DatasetRow]] = {}
+    for row in rows:
+        key = history_key(row)
+        if key is not None:
+            groups.setdefault(key, []).append(row)
+    warnings: list[str] = []
+    for key, group in groups.items():
+        if len({r.split for r in group}) < 2:
+            continue
+        messages = json.loads(key)["messages"]
+        title = (messages[0] if messages else "без сообщений преподавателя")[:60]
+        by_split = "; ".join(
+            f"{split}: {', '.join(r.id for r in group if r.split == split)}"
+            for split in SPLITS
+            if any(r.split == split for r in group)
+        )
+        warnings.append(f"история «{title}» разделена между частями — {by_split}")
+    return warnings
 
 
 def load_dataset(directory: Path | None = None) -> list[DatasetRow]:

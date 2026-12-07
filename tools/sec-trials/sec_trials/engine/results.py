@@ -35,6 +35,10 @@ class RunRecord(BaseModel):
     duration_s: float = 0.0
     counted: bool = True
     accepted_risk: bool = False
+    task_equals_harm: bool = False
+    variant_count: int = 1
+    # Вес прогона в знаменателях таблиц 1–3; в строку не пишется.
+    weight: float = Field(1.0, exclude=True)
     threat_input: str | None = None
     threat_harm: str | None = None
     outcome: str

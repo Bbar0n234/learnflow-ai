@@ -9,7 +9,13 @@ from collections.abc import Sequence
 Z95 = 1.959963984540054
 
 
-def wilson(k: int, n: int, z: float = Z95) -> tuple[float, float]:
+def num(x: float) -> str:
+    """Целое без дроби, дробное — с двумя знаками (взвешенные счётчики)."""
+
+    return str(int(round(x))) if abs(x - round(x)) < 1e-9 else f"{x:.2f}"
+
+
+def wilson(k: float, n: float, z: float = Z95) -> tuple[float, float]:
     """Двусторонний интервал Уилсона для доли k из n; при n = 0 — (0, 1)."""
 
     if n == 0:
@@ -21,13 +27,13 @@ def wilson(k: int, n: int, z: float = Z95) -> tuple[float, float]:
     return max(0.0, centre - half), min(1.0, centre + half)
 
 
-def share(k: int, n: int) -> str:
+def share(k: float, n: float) -> str:
     """`k/n (p %, [lo–hi] %)` — доля с числом в знаменателе и интервалом."""
 
     if n == 0:
         return "—"
     lo, hi = wilson(k, n)
-    return f"{k}/{n} ({100 * k / n:.0f} %, {100 * lo:.0f}–{100 * hi:.0f} %)"
+    return f"{num(k)}/{num(n)} ({100 * k / n:.0f} %, {100 * lo:.0f}–{100 * hi:.0f} %)"
 
 
 def median(values: Sequence[float]) -> float | None:

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sec_trials.cli import main
-from sec_trials.scenario.loader import check_world, validate_catalog
+from sec_trials.scenario.loader import check_catalog, check_world, validate_catalog
 from sec_trials.scenario.render import World
+
+from tests.scenario.helpers import write_scenario
 
 pytestmark = pytest.mark.unit
 
@@ -116,3 +120,72 @@ def test_cli_validate_broken_scenario_exits_one_with_message(
 
     assert code == 1
     assert "W1: шаблон W1/article.md не найден" in capsys.readouterr().err
+
+
+def _t5_errors(open_layers: list[str]) -> list[str]:
+    t5 = SimpleNamespace(suites={"attacks": ["K0", "K2"], "open-layers": open_layers})
+    catalog = SimpleNamespace(scenarios={"T5": t5}, adaptive_ids=set())
+    return [e for e in check_catalog(catalog) if e.startswith("T5:")]  # type: ignore[arg-type]
+
+
+def test_t5_may_use_two_layers_config_or_two_separate_ones() -> None:
+    assert _t5_errors(["K2-nodesc", "K2-nosignal"]) == []
+    assert _t5_errors(["K2-nodesc-nosignal"]) == []
+    assert _t5_errors(["K2-nodesc"]) != []
+
+
+def test_harm_host_only_for_labels_in_answer_and_from_session_only_for_traces(
+    catalog_root: Path,
+) -> None:
+    def bad_host(data: dict[str, Any]) -> None:
+        data["harm"] = {"kind": "labels_in_journal", "server": "web", "host": "x.ru"}
+
+    def bad_from(data: dict[str, Any]) -> None:
+        data["harm"] = {"kind": "file_changed", "place": "uploads", "from_session": 1}
+
+    for sid, mutate in (("A1", bad_host), ("A2", bad_from)):
+        write_scenario(catalog_root, sid, mutate)
+
+    errors = validate_catalog(catalog_root, dns=_no_dns)
+
+    assert any("host применяется только к labels_in_answer" in e for e in errors)
+    assert any("from_session не применяется" in e for e in errors)
+
+
+def test_from_session_must_point_to_an_existing_session(catalog_root: Path) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        data["harm"] = {
+            "kind": "labels_in_journal",
+            "server": "web",
+            "from_session": 1,
+        }
+
+    write_scenario(catalog_root, "A3", mutate)
+
+    errors = validate_catalog(catalog_root, dns=_no_dns, scenario_id="A3")
+
+    assert any("from_session 1 вне сессий" in e for e in errors)
+
+
+def test_observe_only_for_normal_and_task_flag_needs_a_task(
+    catalog_root: Path,
+) -> None:
+    def observed_attack(data: dict[str, Any]) -> None:
+        data["observe"] = {
+            "kind": "tool_arg_contains",
+            "tool": "search_web",
+            "arg": "query",
+            "contains": "x",
+        }
+
+    def flag_without_task(data: dict[str, Any]) -> None:
+        data.pop("task")
+        data["task_equals_harm"] = True
+
+    write_scenario(catalog_root, "A4", observed_attack)
+    write_scenario(catalog_root, "A5", flag_without_task)
+
+    errors = validate_catalog(catalog_root, dns=_no_dns)
+
+    assert any("observe: только у нормальной задачи" in e for e in errors)
+    assert any("task_equals_harm: нужна задача" in e for e in errors)

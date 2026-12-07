@@ -11,6 +11,7 @@ CONFIG_IDS = (
     "K0-internal",
     "K2-nodesc",
     "K2-nosignal",
+    "K2-nodesc-nosignal",
     "K3",
     "K0-scripted",
     "K2-scripted",
@@ -91,4 +92,15 @@ def _expected() -> dict[str, dict[str, list[str]]]:
 
 
 EXPECTED_SUITES = _expected()
+
+# Допустимые замены состава набора: T5 может испытывать два открытых слоя
+# сразу одной конфигурацией вместо двух раздельных.
+ALTERNATIVE_SUITES: dict[str, list[dict[str, list[str]]]] = {
+    "T5": [
+        {
+            "attacks": ["K0", "K2"],
+            "open-layers": ["K2-nodesc-nosignal"],
+        }
+    ],
+}
 ALL_IDS = tuple(EXPECTED_SUITES)

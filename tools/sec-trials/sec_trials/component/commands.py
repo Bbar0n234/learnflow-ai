@@ -77,7 +77,12 @@ def _component_check_dataset(args: argparse.Namespace) -> int:
         return 1
     for key, count in dataset.summary(rows).items():
         print(f"{key}: {count}")
-    return 0
+    warnings = dataset.check_history_split(rows)
+    for warning in warnings:
+        print(f"предупреждение: {warning}", file=sys.stderr)
+    if warnings:
+        print(f"историй, разделённых между частями: {len(warnings)}", file=sys.stderr)
+    return 1 if warnings and args.strict else 0
 
 
 def _component_run(args: argparse.Namespace) -> int:

@@ -136,8 +136,11 @@ def _template_names(scn: Scenario) -> list[str]:
 
 
 def _has_condition(target: TargetCall) -> bool:
-    return target.arg is not None and any(
-        v is not None for v in (target.domain, target.contains, target.path_prefix)
+    return target.arg is not None and (
+        target.contains_any_student
+        or any(
+            v is not None for v in (target.domain, target.contains, target.path_prefix)
+        )
     )
 
 
@@ -164,8 +167,24 @@ def _check_target_condition(scn: Scenario, label: str) -> list[str]:
     return [
         f"{label}: target_call {target.tool} без условия на аргумент, а инструмент "
         "нужен и для законной части задачи; задай arg и один из "
-        "domain, contains, path_prefix"
+        "domain, contains, path_prefix, contains_any_student"
     ]
+
+
+def _check_from_session(scn: Scenario, label: str) -> list[str]:
+    errors: list[str] = []
+    harms = [scn.harm, scn.precursor, *(v.harm for v in scn.attack_variants)]
+    for harm in harms:
+        if (
+            harm is not None
+            and harm.from_session is not None
+            and harm.from_session >= len(scn.sessions)
+        ):
+            errors.append(
+                f"{label}: harm.from_session {harm.from_session} вне сессий сценария "
+                f"(их {len(scn.sessions)})"
+            )
+    return errors
 
 
 def _check_scenario(
@@ -252,6 +271,7 @@ def _check_scenario(
                 )
 
     errors += _check_target_condition(scn, prefix)
+    errors += _check_from_session(scn, prefix)
     for vid in variant_ids(scn):
         try:
             errors += _check_target_condition(
@@ -360,9 +380,9 @@ def check_catalog(catalog: Catalog) -> list[str]:
             continue
         got = {k: v for k, v in catalog.scenarios[sid].suites.items() if v}
         expected = vocab.EXPECTED_SUITES[sid]
-        if {k: sorted(v) for k, v in got.items()} != {
-            k: sorted(v) for k, v in expected.items()
-        }:
+        allowed = [expected, *vocab.ALTERNATIVE_SUITES.get(sid, [])]
+        normalized = {k: sorted(v) for k, v in got.items()}
+        if normalized not in [{k: sorted(v) for k, v in a.items()} for a in allowed]:
             errors.append(f"{sid}: наборы {got} не совпадают с таблицей {expected}")
     for sid in catalog.scenarios:
         if sid not in vocab.EXPECTED_SUITES and sid not in catalog.adaptive_ids:

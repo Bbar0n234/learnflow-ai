@@ -55,7 +55,7 @@ RUN_SUBAGENT_TOOL_NAME: Final = "run_subagent"
 
 # Tag stamped on every subagent ``ainvoke`` call. ``LangGraphAgentRunner``'s
 # stream loop (backend/app/agent/runner.py) filters ``stream_mode="messages"``
-# chunks carrying this tag before they reach full_response/canary checks —
+# chunks carrying this tag before they reach full_response —
 # see design-brief § "Стриминг: изоляция токенов субагента".
 SUBAGENT_TAG: Final = "subagent"
 
@@ -296,7 +296,6 @@ class SubagentRunner:
         documents: list[SubagentDocument] | None = None,
         *,
         config: RunnableConfig | None = None,
-        canary_token: str = "",
         stream_writer: StreamWriter | None = None,
         parent_call_id: str | None = None,
     ) -> str:
@@ -331,7 +330,6 @@ class SubagentRunner:
             tools=resolved_tools,
             max_tokens=self._agent_config.context.max_tokens,
             security_guard=self._security_guard,
-            canary_token=canary_token,
             tool_result_stub=self._security_messages.redacted_tool_result,
             report_tool_result=report_tool_result,
         )

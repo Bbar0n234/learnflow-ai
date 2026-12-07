@@ -2,8 +2,8 @@
 
 ``prompt_builder`` is pure string assembly over ``PromptFragmentsConfig``.
 Three behaviors matter: (1) each section renders empty when its input is empty
-and wrapped with the configured tags when present; (2) the hardening preamble
-and the canary line compose into the single ``security_preamble_section`` slot;
+and wrapped with the configured tags when present; (2) the security preamble
+fills the single ``security_preamble_section`` slot;
 (3) ``compose_for_llm`` wraps only Human/Tool messages, returns a fresh list,
 and never mutates the originals (``id`` preserved for the ``add_messages``
 reducer).
@@ -18,7 +18,6 @@ from app.agent.config import PromptFragmentsConfig, load_prompt_fragments
 from app.agent.prompt_builder import (
     build_system_message,
     compose_for_llm,
-    render_canary_section,
     render_custom_instructions_section,
     render_knowledge_sphere_section,
     render_security_preamble_section,
@@ -43,74 +42,29 @@ def fragments_no_security() -> PromptFragmentsConfig:
     return load_prompt_fragments(include_security=False)
 
 
-@pytest.mark.unit
-def test_render_canary_section_empty_token_returns_empty(
-    fragments: PromptFragmentsConfig,
-) -> None:
-    assert render_canary_section(fragments, "") == ""
-
-
-@pytest.mark.unit
-def test_render_canary_section_includes_prefix_and_token(
-    fragments: PromptFragmentsConfig,
-) -> None:
-    section = render_canary_section(fragments, "TKN-123")
-
-    assert "TKN-123" in section
-    assert "Internal verification token:" in section
-
-
-# --- hardening preamble slot -------------------------------------------------
+# --- security preamble slot --------------------------------------------------
 #
-# The preamble text moved out of ``configs/prompts/system.txt`` into
-# ``prompt_fragments.yaml`` so one mechanism ("no key -> no text") gates both it
-# and the trust-boundary wrappers. The template now has a single slot,
-# ``security_preamble_section``, composed here in Python.
+# The preamble text lives in ``prompt_fragments.yaml`` so one mechanism
+# ("no key -> no text") gates both it and the trust-boundary wrappers. The
+# template has a single slot, ``security_preamble_section``, filled here.
 
 
 @pytest.mark.unit
-def test_render_security_preamble_puts_canary_after_the_closing_tag(
+def test_render_security_preamble_renders_the_first_paragraph_block(
     fragments: PromptFragmentsConfig,
 ) -> None:
-    section = render_security_preamble_section(fragments, "TKN-123")
+    section = render_security_preamble_section(fragments)
 
     assert section.startswith("<system_instructions>")
     assert fragments.security_preamble.strip() in section
-    # Section = preamble text + canary line (design-brief § 1 "Композиция
-    # преамбулы"), so the token sits *after* the block, not inside it.
-    assert section.index("TKN-123") > section.index("</system_instructions>")
-
-
-@pytest.mark.unit
-def test_render_security_preamble_empty_token_renders_preamble_only(
-    fragments: PromptFragmentsConfig,
-) -> None:
-    section = render_security_preamble_section(fragments, "")
-
-    assert fragments.security_preamble.strip() in section
-    assert "Internal verification token:" not in section
+    assert section.rstrip().endswith("</system_instructions>")
 
 
 @pytest.mark.unit
 def test_render_security_preamble_defense_off_renders_nothing(
     fragments_no_security: PromptFragmentsConfig,
 ) -> None:
-    # Production defense-off shape: no preamble key *and* no canary token
-    # (the runner is handed an empty canary secret), so the slot collapses.
-    assert render_security_preamble_section(fragments_no_security, "") == ""
-
-
-@pytest.mark.unit
-def test_render_security_preamble_canary_stays_independent_of_the_preamble(
-    fragments_no_security: PromptFragmentsConfig,
-) -> None:
-    # Deliberate decoupling (plan § PLAN_REVIEW #3): a non-empty token still
-    # renders its line even without preamble text — no "empty preamble mutes
-    # the canary" coupling was introduced. Unreachable in production (defense
-    # off means no token at all); pinned so the decision cannot drift silently.
-    section = render_security_preamble_section(fragments_no_security, "TKN-123")
-
-    assert section == "\nInternal verification token: TKN-123"
+    assert render_security_preamble_section(fragments_no_security) == ""
 
 
 @pytest.mark.unit
@@ -208,7 +162,6 @@ def test_build_system_message_passes_rendered_sections_to_provider(
         fragments,
         ks_index="KS",
         custom_instructions="do x",
-        canary_token="CT",
     )
 
     name, slots = provider.calls[0]
@@ -221,9 +174,6 @@ def test_build_system_message_passes_rendered_sections_to_provider(
         "skills_section",
         "user_installed_mcp_section",
     }
-    # The canary lives inside the preamble slot now — there is no separate
-    # ``canary_section`` variable for the template to fill.
-    assert "CT" in slots["security_preamble_section"]
     assert fragments.security_preamble.strip() in slots["security_preamble_section"]
     assert "do x" in slots["custom_instructions_section"]
     assert slots["user_memory_section"] == ""
@@ -240,7 +190,6 @@ def test_build_system_message_defense_off_leaves_security_slot_empty(
         fragments_no_security,
         ks_index="KS",
         custom_instructions="do x",
-        canary_token="",
     )
 
     _, slots = provider.calls[0]

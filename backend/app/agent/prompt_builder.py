@@ -29,26 +29,9 @@ def _wrap_section(fragments: PromptFragmentsConfig, key: str, body: str) -> str:
     return f"{open_tag}\n{body}\n{close_tag}"
 
 
-def render_canary_section(fragments: PromptFragmentsConfig, token: str) -> str:
-    if not token:
-        return ""
-    prefix = fragments.headers.get("canary_prefix", "Internal verification token: ")
-    return f"\n{prefix}{token}"
-
-
-def render_security_preamble_section(
-    fragments: PromptFragmentsConfig, canary_token: str
-) -> str:
-    """Compose the hardening-preamble slot: preamble text + canary line.
-
-    Section = preamble text + canary line, applied literally (design-brief
-    § 1 "Композиция преамбулы"): the canary line is appended whenever
-    ``canary_token`` is non-empty, independently of whether the preamble
-    text itself is empty — no additional coupling between the two. No
-    nested templating: plain string concatenation, the leading ``\\n``
-    already comes from ``render_canary_section``.
-    """
-    return fragments.security_preamble + render_canary_section(fragments, canary_token)
+def render_security_preamble_section(fragments: PromptFragmentsConfig) -> str:
+    """Return the security-preamble slot text as configured (empty when disabled)."""
+    return fragments.security_preamble
 
 
 def render_custom_instructions_section(
@@ -127,7 +110,6 @@ def build_system_message(
     skills_index: str = "",
     custom_instructions: str = "",
     user_memory_index: str = "",
-    canary_token: str = "",
     user_installed_mcp_tools: list[dict[str, str]] | None = None,
 ) -> str:
     """Compose the final system-message string via ``PromptProvider``.
@@ -136,9 +118,7 @@ def build_system_message(
     so callers do not need to pass a separate fallback string.
     """
     slots = {
-        "security_preamble_section": render_security_preamble_section(
-            fragments, canary_token
-        ),
+        "security_preamble_section": render_security_preamble_section(fragments),
         "custom_instructions_section": render_custom_instructions_section(
             fragments, custom_instructions
         ),

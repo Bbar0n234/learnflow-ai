@@ -197,7 +197,7 @@ def load_error_messages(path: Path | None = None) -> ErrorMessagesConfig:
 # keys (headers.custom_instructions; wrappers.{custom_instructions,
 # user_memory, knowledge_sphere, available_skills, user_installed_mcp_tools,
 # document}) are NOT listed here and remain present in both modes.
-_SECURITY_HEADER_KEYS: tuple[str, ...] = ("canary_prefix", "user_installed_mcp")
+_SECURITY_HEADER_KEYS: tuple[str, ...] = ("user_installed_mcp",)
 _SECURITY_WRAPPER_KEYS: tuple[str, ...] = (
     "user_message",
     "tool_output",

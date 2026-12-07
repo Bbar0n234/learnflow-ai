@@ -52,7 +52,6 @@ class Settings(BaseSettings):
     langfuse_prompt_cache_ttl: int = 60
 
     # Security (prompt injection protection)
-    canary_secret: str = ""
     # Операционный тумблер: выключает inline LLM-defense целиком (детекторы,
     # LLM-классификатор, security-часть промпта); гранулярность для
     # исследовательских прогонов — в configs/security.yaml, не здесь.

@@ -153,7 +153,6 @@ def make_run_subagent_tool(
                 task,
                 documents,
                 config=runtime.config,
-                canary_token=runtime.context.canary_token,
                 stream_writer=runtime.stream_writer,
                 parent_call_id=runtime.tool_call_id,
             )

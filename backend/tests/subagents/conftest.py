@@ -179,7 +179,7 @@ def subagent_react_graph() -> Callable[..., Any]:
 
     Wraps ``build_subagent_graph`` (non-empty tools) + ``compile_subagent_graph``
     (checkpointer=False) so a test supplies only the model, tools, guard and
-    stub. The guard/canary/stub are the seam the in-cycle checks run through.
+    stub. The guard/stub are the seam the in-cycle checks run through.
     """
 
     def _build(
@@ -197,7 +197,6 @@ def subagent_react_graph() -> Callable[..., Any]:
             tools=tools,
             max_tokens=max_tokens,
             security_guard=guard,
-            canary_token="canary-x",
             tool_result_stub=stub,
         )
         return compile_subagent_graph(builder, checkpointer=False)

@@ -42,7 +42,6 @@ logger = structlog.get_logger()
 class AgentContext:
     project_id: str
     user_id: str
-    canary_token: str = ""
     user_installed_tool_names: frozenset[str] = frozenset()
 
 
@@ -237,7 +236,6 @@ def build_graph(
             skills_index=skills_index,
             custom_instructions=custom_instructions,
             user_memory_index=user_memory_index,
-            canary_token=runtime.context.canary_token,
             user_installed_mcp_tools=user_installed_mcp_tools,
         )
         system = SystemMessage(content=content)
@@ -284,7 +282,6 @@ def build_graph(
             tool_node,
             state,
             guard=security_guard,
-            canary_token=runtime.context.canary_token,
             tool_result_stub=tool_result_stub,
             on_result=make_tool_result_reporter(runtime.stream_writer),
         )

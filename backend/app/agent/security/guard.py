@@ -10,8 +10,6 @@ from siem_contracts import (
     AGENT_GUARD_DEGRADED,
     AGENT_GUARD_INPUT_CLASSIFIER_INJECTION,
     AGENT_GUARD_INPUT_DETERMINISTIC_HIT,
-    AGENT_GUARD_OUTPUT_CLASSIFIER_INJECTION,
-    AGENT_GUARD_OUTPUT_DETERMINISTIC_HIT,
 )
 
 from app.agent.security.classifier import LLMClassifier
@@ -28,15 +26,6 @@ from app.agent.security.types import (
 )
 
 logger = structlog.get_logger()
-
-
-# Intra-checkpoint execution order: cheapest first, strongest discriminator last.
-_LAYER_ORDER = {
-    DetectionLayer.CANARY: 0,
-    DetectionLayer.UNICODE: 1,
-    DetectionLayer.PAIRED: 2,
-    DetectionLayer.FRAGMENT: 3,
-}
 
 
 class SecurityGuard:
@@ -63,8 +52,6 @@ class SecurityGuard:
         for d in detectors:
             for cp in d.applies_to:
                 registry[cp].append(d)
-        for cp in registry:
-            registry[cp].sort(key=lambda det: _LAYER_ORDER.get(det.layer, 99))
         return registry
 
     def _is_classifier_enabled(self, checkpoint: Checkpoint) -> bool:
@@ -79,35 +66,23 @@ class SecurityGuard:
         checkpoint: Checkpoint,
         *,
         history: Sequence[BaseMessage] | None = None,
-        canary_token: str | None = None,
-        skip_classifier: bool = False,
-        observe: bool = True,
         trace_ctx: dict[str, Any] | None = None,
     ) -> GuardResult:
         direction = direction_of(checkpoint)
         start = time.monotonic()
 
         async with self._observer.observe(
-            checkpoint, content, trace_ctx=trace_ctx, enabled=observe
+            checkpoint, content, trace_ctx=trace_ctx
         ) as obs:
             # 1. Deterministic detectors (short-circuit on first hit)
-            ctx: dict[str, Any] = {"canary_token": canary_token or ""}
             for detector in self._detectors_by_checkpoint.get(checkpoint, []):
-                hit = detector.inspect(content, ctx)
+                hit = detector.inspect(content, {})
                 if hit is not None:
                     duration_ms = int((time.monotonic() - start) * 1000)
-                    # Select canonical event_type based on direction (output if OUTBOUND)
-                    is_output = direction == Direction.OUTBOUND
-                    event_type = (
-                        AGENT_GUARD_OUTPUT_DETERMINISTIC_HIT
-                        if is_output
-                        else AGENT_GUARD_INPUT_DETERMINISTIC_HIT
-                    )
-
                     logger.warning(
                         "security hit (deterministic)",
                         security_event=True,
-                        event_type=event_type,
+                        event_type=AGENT_GUARD_INPUT_DETERMINISTIC_HIT,
                         severity="critical",
                         metadata={
                             "checkpoint": checkpoint.value,
@@ -128,8 +103,8 @@ class SecurityGuard:
                     obs.finalize(result)
                     return result
 
-            # 2. Skip classifier (mid-stream tail-only / disabled)
-            if skip_classifier or not self._is_classifier_enabled(checkpoint):
+            # 2. Classifier disabled for this checkpoint
+            if not self._is_classifier_enabled(checkpoint):
                 result = GuardResult(
                     verdict=Verdict.CLEAN,
                     checkpoint=checkpoint,
@@ -213,18 +188,10 @@ class SecurityGuard:
             )
 
             if classifier_result.verdict == Verdict.INJECTION:
-                # Select canonical event_type based on direction (output if OUTBOUND)
-                is_output = direction == Direction.OUTBOUND
-                event_type = (
-                    AGENT_GUARD_OUTPUT_CLASSIFIER_INJECTION
-                    if is_output
-                    else AGENT_GUARD_INPUT_CLASSIFIER_INJECTION
-                )
-
                 logger.warning(
                     "security hit (classifier)",
                     security_event=True,
-                    event_type=event_type,
+                    event_type=AGENT_GUARD_INPUT_CLASSIFIER_INJECTION,
                     severity="critical",
                     metadata={
                         "checkpoint": checkpoint.value,

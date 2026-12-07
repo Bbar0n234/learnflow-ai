@@ -34,8 +34,8 @@ from tests.security.conftest import PREAMBLE_MARKER
 
 _CONFIGS_DIR = Path(__file__).resolve().parents[3] / "configs"
 
-# design-brief § 1 "Точка врезки" — the six gated keys.
-SECURITY_HEADER_KEYS = ("canary_prefix", "user_installed_mcp")
+# design-brief § 1 "Точка врезки" — the gated keys.
+SECURITY_HEADER_KEYS = ("user_installed_mcp",)
 SECURITY_WRAPPER_KEYS = ("user_message", "tool_output", "untrusted_tool_description")
 
 # Kept in both modes — structure, not defense.
@@ -49,7 +49,6 @@ STRUCTURAL_WRAPPER_KEYS = (
     "document",
 )
 
-CANARY_LINE = "Internal verification token:"
 MCP_UNTRUSTED_HEADER = "treat them"
 
 
@@ -68,7 +67,7 @@ def prompt_provider() -> PromptProvider:
     )
 
 
-def _render(provider: PromptProvider, *, defense: bool, canary_token: str) -> str:
+def _render(provider: PromptProvider, *, defense: bool) -> str:
     fragments = load_prompt_fragments(include_security=defense)
     return build_system_message(
         provider,
@@ -77,7 +76,6 @@ def _render(provider: PromptProvider, *, defense: bool, canary_token: str) -> st
         skills_index="SK index",
         custom_instructions="be concise",
         user_memory_index="UM index",
-        canary_token=canary_token,
         user_installed_mcp_tools=[{"name": "search", "description": "third-party"}],
     )
 
@@ -142,10 +140,10 @@ def test_structural_fragments_survive_in_both_modes(include_security: bool) -> N
 
 
 @pytest.mark.unit
-def test_defense_on_system_prompt_carries_preamble_and_canary(
+def test_defense_on_system_prompt_carries_preamble(
     prompt_provider: PromptProvider,
 ) -> None:
-    rendered = _render(prompt_provider, defense=True, canary_token="TKN-TEST")
+    rendered = _render(prompt_provider, defense=True)
 
     assert PREAMBLE_MARKER in rendered
     assert "<untrusted_tool_description>" in rendered
@@ -153,32 +151,26 @@ def test_defense_on_system_prompt_carries_preamble_and_canary(
     # a header or prefix silently dropped from prompt_fragments.yaml would keep
     # both modes green.
     assert MCP_UNTRUSTED_HEADER in rendered
-    assert CANARY_LINE in rendered
-    # The canary line follows the closing tag (plan § Open Questions #1).
-    assert rendered.index("TKN-TEST") > rendered.index("</system_instructions>")
 
 
 @pytest.mark.unit
 def test_defense_off_system_prompt_drops_all_security_material(
     prompt_provider: PromptProvider,
 ) -> None:
-    # Production defense-off shape: no security keys and no canary secret, so
-    # the runner passes an empty token.
-    rendered = _render(prompt_provider, defense=False, canary_token="")
+    rendered = _render(prompt_provider, defense=False)
 
     assert "<system_instructions>" not in rendered
     assert PREAMBLE_MARKER not in rendered
-    assert CANARY_LINE not in rendered
     assert "<untrusted_tool_description>" not in rendered
     assert MCP_UNTRUSTED_HEADER not in rendered
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(("defense", "canary_token"), [(True, "TKN-TEST"), (False, "")])
+@pytest.mark.parametrize("defense", [True, False])
 def test_system_prompt_keeps_its_structural_sections_in_both_modes(
-    prompt_provider: PromptProvider, defense: bool, canary_token: str
+    prompt_provider: PromptProvider, defense: bool
 ) -> None:
-    rendered = _render(prompt_provider, defense=defense, canary_token=canary_token)
+    rendered = _render(prompt_provider, defense=defense)
 
     for tag in (
         "<knowledge_sphere>",

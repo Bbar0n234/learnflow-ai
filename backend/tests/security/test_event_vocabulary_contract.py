@@ -221,7 +221,7 @@ def test_backend_emitted_event_types_are_within_vocabulary() -> None:
     # the ⊆ assertion below vacuously true. Each sentinel exercises a distinct
     # resolution path the siem-side scan cannot follow.
     assert "agent.guard.degraded" in emitted  # direct imported constant
-    assert "agent.guard.output.deterministic_hit" in emitted  # `A if cond else B`
+    assert "agent.guard.input.deterministic_hit" in emitted  # direct constant
     assert "rate_limit.login.exceeded" in emitted  # helper-parameter threading
 
     outside = emitted - _VOCAB

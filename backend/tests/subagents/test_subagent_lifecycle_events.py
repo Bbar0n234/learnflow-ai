@@ -430,7 +430,6 @@ async def test_run_subagent_hands_its_own_writer_and_call_id_to_the_runner() -> 
             documents: Any = None,
             *,
             config: Any = None,
-            canary_token: str = "",
             stream_writer: Any = None,
             parent_call_id: str | None = None,
         ) -> str:
@@ -446,9 +445,7 @@ async def test_run_subagent_hands_its_own_writer_and_call_id_to_the_runner() -> 
     )
     runtime: ToolRuntime[AgentContext | None, dict[str, Any]] = ToolRuntime(
         state={},
-        context=AgentContext(
-            project_id=str(uuid.uuid4()), user_id="user-1", canary_token=""
-        ),
+        context=AgentContext(project_id=str(uuid.uuid4()), user_id="user-1"),
         config=cast(Any, {}),
         stream_writer=writer,
         tool_call_id="outer-1",

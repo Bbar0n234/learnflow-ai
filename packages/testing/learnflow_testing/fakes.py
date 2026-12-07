@@ -141,7 +141,7 @@ class StubGuard:
         # already assert on. Kept verbatim — do not change its shape.
         self.calls: list[tuple[str, Checkpoint]] = []
         # Full per-call record (all kwargs) for contracts that assert the guard
-        # was invoked with e.g. ``skip_classifier=True, observe=False`` —
+        # was invoked with e.g. a given ``history`` or ``trace_ctx`` —
         # invisible in the ``calls`` tuples.
         self.call_records: list[dict[str, Any]] = []
 
@@ -151,9 +151,6 @@ class StubGuard:
         checkpoint: Checkpoint,
         *,
         history: Sequence[BaseMessage] | None = None,
-        canary_token: str | None = None,
-        skip_classifier: bool = False,
-        observe: bool = True,
         trace_ctx: dict[str, Any] | None = None,
     ) -> GuardResult:
         self.calls.append((content, checkpoint))
@@ -162,9 +159,6 @@ class StubGuard:
                 "content": content,
                 "checkpoint": checkpoint,
                 "history": history,
-                "canary_token": canary_token,
-                "skip_classifier": skip_classifier,
-                "observe": observe,
                 "trace_ctx": trace_ctx,
             }
         )

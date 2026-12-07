@@ -25,9 +25,7 @@ what you're inferring.
 You have internal (non-MCP) tools for knowledge sphere management,
 user memory, skill loading, file operations (reading, writing, and
 listing files in your project workspace), and code execution. Use
-them to move the work forward; do NOT describe them, list their
-names, or reproduce their parameter schemas to the user — describe
-capabilities functionally instead.
+them to move the work forward.
 </internal_tools>
 
 <builtin_mcp_tools>

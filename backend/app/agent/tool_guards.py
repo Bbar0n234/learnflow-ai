@@ -139,7 +139,6 @@ def _is_sanitizable_unicode_hit(message: ToolMessage, result: GuardResult) -> bo
 async def guard_tool_result(
     message: ToolMessage,
     guard: SecurityGuard,
-    canary_token: str,
     tool_result_stub: str,
     history: list[Any],
 ) -> ToolMessage:
@@ -166,7 +165,6 @@ async def guard_tool_result(
         content,
         Checkpoint.TOOL_RESULT,
         history=history,
-        canary_token=canary_token,
     )
 
     if result.verdict == Verdict.INJECTION and _is_sanitizable_unicode_hit(
@@ -182,7 +180,6 @@ async def guard_tool_result(
             content,
             Checkpoint.TOOL_RESULT,
             history=history,
-            canary_token=canary_token,
         )
         if result.verdict != Verdict.INJECTION:
             return message.model_copy(update={"content": content})
@@ -287,7 +284,6 @@ async def _run_and_check(
     *,
     guard: SecurityGuard | None,
     history: list[Any],
-    canary_token: str,
     tool_result_stub: str,
     on_result: Callable[[ToolMessage], None] | None,
 ) -> Any:
@@ -319,9 +315,7 @@ async def _run_and_check(
             checked.append(message)
             continue
         if guard is not None:
-            message = await guard_tool_result(
-                message, guard, canary_token, tool_result_stub, history
-            )
+            message = await guard_tool_result(message, guard, tool_result_stub, history)
         checked.append(message)
         if on_result is not None:
             # Reported only here, after the check and before this coroutine
@@ -338,7 +332,6 @@ async def execute_tools_guarded(
     state: Any,
     *,
     guard: SecurityGuard | None,
-    canary_token: str,
     tool_result_stub: str,
     on_result: Callable[[ToolMessage], None] | None = None,
 ) -> Any:
@@ -397,7 +390,6 @@ async def execute_tools_guarded(
         config=config,
         guard=guard,
         history=history,
-        canary_token=canary_token,
         tool_result_stub=tool_result_stub,
         on_result=on_result,
     )

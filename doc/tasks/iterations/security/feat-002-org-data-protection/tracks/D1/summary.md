@@ -4,15 +4,14 @@
 
 ## TL;DR
 
-Выполнены фазы D1.1 (проверки сообщения и ответа), D1.2 (проверка аргументов в узле агента, пометки скрытых сообщений) и D1.3 (блокировка треда, проверки записи через REST); D1.4 впереди.
+Трек выполнен: четыре фазы, старая защита убрана из бэкенда, пакетов и конфигов. Отступлений от плана нет; решения сверх плана — в разделе «Решения сверх брифа».
 
-- Удалён `RuntimeSecurityEnforcer` (`app/agent/runtime_security.py`) и всё, что он порождал в раннере: проверка `user_input` до графа, потоковая проверка хвоста, проверка ответа в конце, пара `final_output_review_*`, пост-проверка `inspect_in_graph`, все `security_block`.
-- Из `AgentRunSpan` и `AgentRunTracer` убраны `score`, `finalize_blocked`, `record_mid_stream_hit` и параметр `security_messages`; из `CheckpointHistory` — `latest_redaction` и `InGraphSecurityHit`.
-- Из `Checkpoint` убраны `USER_INPUT` и `FINAL_OUTPUT`, из `security.yaml` — одноимённые пункты; автозаголовок стартует сразу, без ожидания «прошедшего» события.
-- `guard_tool_call_args` и срез вызовов удалены вместе с `StreamEventMapper`, `event_mapper_factory` и режимом `"updates"` в раннере; SSE `tool_call_cancelled` больше не шлётся.
-- Пометки `security_redacted`, `original_detection_layer` и текст `redacted_user_facing` сняты, поле `redacted` убрано из API истории. Заглушка результата инструмента осталась, но без флагов; тред не блокируется.
-- Колонка `thread_views.security_blocked` убрана миграцией `89930d52aaec`; блокировка треда снесена целиком: репозиторий, ворота `require_unblocked_thread`, поле в API, `_title_write_blocked`. Три проверки записи через REST (инструкции, сфера знаний, контекст скилла) и их точки `Checkpoint` удалены.
-- Отступлений от плана нет; решения сверх плана — в разделе «Решения сверх брифа».
+- **Проверки сообщения и ответа:** `RuntimeSecurityEnforcer`, точки `user_input` и `final_output`, потоковая проверка, SSE `security_block` и `final_output_review_*`, ворота автозаголовка.
+- **Проверка аргументов в узле агента:** `guard_tool_call_args`, `StreamEventMapper`, SSE `tool_call_cancelled`, пометки `security_redacted` и поле `redacted` в API истории.
+- **Блокировка треда:** колонка `thread_views.security_blocked` (миграция `89930d52aaec`), `require_unblocked_thread`, поле в API; три проверки записи через REST.
+- **Защита промпта:** canary целиком, Paired, Fragment, корпус, абзацы сокрытия в преамбуле, запрет называть инструменты, граница PROTECTED / DISCLOSABLE, семь мёртвых типов событий.
+- **Итог проверок:** `make check` зелёный; бэкенд 1342 passed, 1 deselected (тест живых цен, красный ещё на `develop`); siem-service 21; executor 102; контракты 58. Итоговый grep по бэкенду, пакетам, сервисам и конфигам пуст, кроме трёх допустимых совпадений.
+- **Что осталось работать и что достаётся T1** — раздел «Состояние после D1».
 
 ## Что реализовано по фазам
 
@@ -49,6 +48,54 @@
 
 Миграция проверена на `postgres:16-alpine`: `upgrade` со строкой `security_blocked=true` (тред цел, колонки нет) → `downgrade` (колонка вернулась со значением `false`) → `upgrade`; `alembic check` дрейфа не видит. Grep фазы пуст, кроме двух миграций и имени события агентского инструмента `skill_context_write`, которое к точкам защиты не относится.
 
+### D1.4
+
+Код: canary убран целиком — `CANARY_SECRET` из `config.py`, `.env.example` и `docker-compose.yml`; `canary_token` из `AgentContext`, раннера, `tool_guards`, графов и раннера субагента, `tools/subagents.py`, `prompt_builder` и `guard.check`; файлы `security/canary.py` и `detectors/canary.py` удалены. Удалены детекторы Paired и Fragment, `normalize.py`, `corpus.py`; из `types.py` — `DetectionLayer.CANARY/PAIRED/FRAGMENT`, три конфиг-класса и `SecurityConfig.detectors`. В `main.py` guard собирается один раз. В `security_preamble` остался первый абзац, `headers.canary_prefix` удалён, запрет называть инструменты в `system.txt` убран; из `security-classifier.txt` убраны `<disclosure_boundary>` и упоминания PROTECTED. В `security.yaml` убраны `detectors` и пункт `tool_call_arg`. Из `siem-contracts` убраны семь констант: пять `agent.guard.output.*`, `input.classifier_suspicious`, `runtime.canary.stream_aborted`. Из `StubGuard` убраны `canary_token`, `skip_classifier`, `observe`.
+
+Тесты: удалены `test_canary_token.py` и `test_corpus.py`, остальные поправлены по перечню плана.
+
+Проверки фазы (все с `UV_FROZEN=1`): `make check` зелёный; бэкенд 1342 passed, 1 deselected; siem-service 21; executor 102; контракты 58 — минус 14 от прежних 72, по два параметризованных теста на каждую из семи удалённых констант.
+
+Итоговый grep по `backend/app backend/tests configs packages services` — три допустимых совпадения: английское «Paired with» в прозе (`backend/tests/chat/conftest.py:697`, `services/executor/tests/conftest.py:61`) и `EXECUTOR_CANARY_SECRET` — имя-приманка в тесте изоляции окружения executor (`services/executor/tests/runner/test_run_job.py:85`). `grep CANARY` по env-файлам и `docker-compose.yml` пуст.
+
+## Состояние после D1
+
+Вход для планировщика T1.
+
+Работают три точки защиты, все на старом контракте `SecurityGuard.check(content, checkpoint, *, history: Sequence[BaseMessage] | None, trace_ctx) -> GuardResult` с `Verdict` CLEAN / SUSPICIOUS / INJECTION. Параметры `canary_token`, `skip_classifier`, `observe` из `check` ушли.
+
+1. **`tool_result`:** `execute_tools_guarded` → `_run_and_check` → `guard_tool_result`, вызывается из `tools_node` главного графа и графа субагента.
+   - Контракт: `guard_tool_result(message, guard, tool_result_stub, history)`.
+   - Для `execute_code` и `run_command` невидимые символы вычищаются с повторной проверкой; для остальных срабатывание INJECTION заменяет результат заглушкой `redacted_tool_result`.
+   - Заглушка без флагов, тред не блокируется, ход продолжается.
+   - При `guard is None` проверка пропускается.
+   - Деградация (`state_history_unreadable`, `unsupported_tools_output`) пишет критическое SIEM-событие.
+2. **`mcp_metadata` при старте:** `_validate_builtin_mcp` в `main.py`; срабатывание исключает built-in MCP-сервер из реестра.
+3. **`mcp_metadata` при регистрации и правке:** `mcp_server.py` (`guard_and_persist`, `update_and_reguard` → `_guard_blob`).
+
+Механизмы внутри:
+
+- единственный детерминированный детектор — `UnicodeDetector` (`applies_to` = `TOOL_RESULT`, `MCP_METADATA`; `inspect(buffer, ctx)`, `ctx` сейчас всегда `{}`);
+- `LLMClassifier` отвечает одним словом; в `security.yaml` слоты `tool_result` и `mcp_metadata`;
+- формат слота `checkpoints.<name>` в `security.yaml`: `classifier_enabled`, `description`, `specifics`; `messages.redacted_tool_result`;
+- события SIEM пишет только `guard.py`: `agent.guard.input.deterministic_hit`, `agent.guard.input.classifier_injection`, `agent.guard.degraded` (в деградации по-прежнему `"verdict": "clean"`). В словаре остались `agent.guard.degraded`, `agent.guard.input.{classifier_injection,classifier_clean,deterministic_hit}`, `agent.runtime.path_denied` и семейства `auth.*`, `rate_limit.*`, `siem.*`;
+- guard строится в `main.py` один раз при `LLM_DEFENSE_ENABLED=true` (`UnicodeDetector` + `LLMClassifier` + `GuardObserver`), иначе `None`; лежит в `app.state.security_guard`;
+- промпт: `security_preamble` (один абзац в `<system_instructions>`), слот `security_preamble_section`, `render_security_preamble_section(fragments)`; гасимые ключи `user_installed_mcp`, обёртки `user_message`, `tool_output`, `untrusted_tool_description`;
+- `StubGuard` в `packages/testing` повторяет `check` без убранных параметров.
+
+Чего больше нет — T1 строит заново на новом контракте:
+
+- точки `user_input` и `final_output`;
+- точка `tool_call_arg` в узле агента: `Checkpoint.TOOL_CALL_ARG` и `Direction.OUTBOUND` остались в `types.py` без вызывающего кода, пункта в `security.yaml` нет;
+- проверки записи через REST;
+- блокировка треда и колонка `security_blocked`;
+- пометки скрытых сообщений и поле `redacted` в API;
+- SSE `security_block`, `final_output_review_*`, `tool_call_cancelled`, режим `"updates"`;
+- canary, Paired, Fragment, корпус;
+- типы событий `agent.guard.output.*`, `classifier_suspicious`, `canary.stream_aborted`; `agent.egress.*` и `agent.state_change.*` ещё не заведены.
+
+Оставлено T1 по плану D1: `Verdict` с SUSPICIOUS и ответ классификатора одним словом, оценка `security_verdict`, имена `security_preamble*`, параметр `include_security`, проверки `guard is None`, заглушка вместо очистки у прочих инструментов, тексты слотов `tool_result` и `mcp_metadata`.
+
 ## Решения и обоснования
 
 ### D1.1
@@ -72,6 +119,12 @@
 - **`install_sphere_service` в `sphere/conftest.py` стала фикстурой, возвращающей store.** Без `guard` вызывать установщик повторно незачем; вариант «оставить установщик без аргумента» отвергнут как пустая обёртка. В `test_sphere_api.py` аннотации заменены на `BaseStore`.
 - **`test_put_sphere_clean_verdict_persists_content` удалён** как дубль round-trip тестов.
 - **`_title_write_blocked` встроен** в раннюю отсечку `chat_title._run`: `thread_view is None or title != DEFAULT_CHAT_TITLE`.
+
+### D1.4
+
+- **`GuardObserver.observe(enabled=)` удалён** вместе с ранним выходом: после удаления параметра `observe` из `check` его никто не передавал.
+- **Протокол `DeterministicDetector.inspect(buffer, ctx)` не менялся:** guard передаёт `{}`, параметр `ctx` остаётся под нужды T1.
+- **Тест повторной проверки после санитизации в `test_tool_guards.py` переписан** с Fragment на `UnicodeDetector` плюс классификатор INJECTION: первая проверка останавливается на Unicode, а вердикт INJECTION может дать только повторная проверка очищенного текста. Смысл ассерта тот же.
 
 ## Решения сверх брифа
 
@@ -97,6 +150,14 @@
 3. Имя события агентского инструмента `skill_context_write` (`agent_events.py`, `tools/skill_context.py`, `subagents/runner.py`, два теста) не тронуто: это не точка защиты. Итоговая проверка grep его исключает.
 4. Исполнитель фазы по ошибке выполнил `git rm --cached` и `git reset -q` на одном удаляемом тест-файле. Оркестратор проверил: индекс пуст, файл удалён только в рабочем дереве, последствий нет.
 
+### D1.4
+
+1. Сентинел «`A if cond else B`» в `test_event_vocabulary_contract.py` опирался на `agent.guard.output.deterministic_hit`. `guard.py` теперь эмитит константу напрямую, сентинел стал «прямая константа». Ветка `IfExp` в резолвере теста эмиссией больше не покрыта.
+2. `PREAMBLE_MARKER` в `tests/security/conftest.py` заменён на фразу первого абзаца преамбулы.
+3. В `security-classifier.txt` формулировки `levels` и `boundary_model`, державшиеся на «protected material», переписаны без него; формат ответа одним словом не менялся.
+4. В слоте `mcp_metadata` в `security.yaml` оставлено предложение про имитацию имён внутренних инструментов и скрытые императивы; предложение про SUSPICIOUS, державшееся на PROTECTED, удалено.
+5. В `test_event_processor.py` и `test_observer.py` `"canary"` и `DetectionLayer.CANARY` заменены на `unicode`.
+
 ## Follow-ups
 
 Документы, которые описывают убранные механизмы (для этапа E; в D1 не правятся):
@@ -111,6 +172,8 @@
 - `doc/tech/conventions/testing.md` § «Фейки LLM и guard»: `SelectiveGuard` под `TOOL_CALL_ARG`.
 
 - `doc/tech/backend.md`, `doc/security/architecture.md`, `doc/tech/streaming.md`: блокировка треда, проверки записи через REST, 403 на заблокированный тред.
+
+- Ветка `IfExp` в резолвере `test_event_vocabulary_contract.py` не покрыта эмиссией; T1 может вернуть сентинел, если снова появится выбор типа события по условию.
 
 Для T2: поле `security_blocked` из ответов чатов ушло; ветки `message.redacted` в `MessageItem.tsx` и поле `redacted?` в `shared/api/chats.ts` мертвы — бэкенд поле больше не отдаёт.
 

@@ -1,12 +1,7 @@
-from app.agent.security.canary import generate_canary_token
 from app.agent.security.detectors import (
-    CanaryDetector,
     DeterministicDetector,
-    FragmentDetector,
     Hit,
-    PairedToolIdentifierDetector,
     UnicodeDetector,
-    check_canary_in_text,
     detect_invisible_chars,
 )
 from app.agent.security.guard import SecurityGuard
@@ -27,25 +22,20 @@ from app.agent.security.types import (
 
 __all__ = [
     "VERDICT_TO_LEVEL",
-    "CanaryDetector",
     "Checkpoint",
     "ClassifierResult",
     "DetectionLayer",
     "DeterministicDetector",
     "Direction",
-    "FragmentDetector",
     "GuardResult",
     "Hit",
     "LLMClassifierConfig",
     "LLMExtraBody",
-    "PairedToolIdentifierDetector",
     "SecurityConfig",
     "SecurityGuard",
     "SecurityMessages",
     "UnicodeDetector",
     "Verdict",
-    "check_canary_in_text",
     "detect_invisible_chars",
     "direction_of",
-    "generate_canary_token",
 ]

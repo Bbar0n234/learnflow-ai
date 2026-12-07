@@ -26,7 +26,6 @@ from app.agent.graph import AgentContext
 from app.agent.graph_factory import GraphFactory
 from app.agent.heartbeat import HeartbeatPacer
 from app.agent.prompt_builder import render_attachment_note
-from app.agent.security.canary import generate_canary_token
 from app.agent.stream_events import TokenChunkMapper
 from app.agent.subagents import SUBAGENT_TAG
 from app.agent.tracing import AgentRunTracer
@@ -59,7 +58,6 @@ class LangGraphAgentRunner:
         heartbeat_pacer: HeartbeatPacer | None = None,
         token_mapper_factory: Callable[[], TokenChunkMapper] | None = None,
         tool_resolver: Any | None = None,
-        canary_secret: str = "",
         checkpointer: AsyncPostgresSaver | None = None,
         prompt_fragments: PromptFragmentsConfig | None = None,
     ) -> None:
@@ -80,7 +78,6 @@ class LangGraphAgentRunner:
         # shared/module-level mutable state across concurrent runs).
         self._token_mapper_factory = token_mapper_factory or TokenChunkMapper
         self._tool_resolver = tool_resolver
-        self._canary_secret = canary_secret
         self._checkpointer = checkpointer
         self._cancel_events: dict[uuid.UUID, asyncio.Event] = {}
         self._pending_cancels: set[uuid.UUID] = set()
@@ -127,12 +124,6 @@ class LangGraphAgentRunner:
             )
             graph = self._graph_factory.build(model_config, extra_tools=extra_tools)
 
-            canary_token = ""
-            if self._canary_secret:
-                canary_token = generate_canary_token(
-                    str(thread_id), self._canary_secret
-                )
-
             logger.info(
                 "agent invoked",
                 thread_id=str(thread_id),
@@ -165,7 +156,6 @@ class LangGraphAgentRunner:
                 context = AgentContext(
                     project_id=str(project_id),
                     user_id=str(user_id),
-                    canary_token=canary_token,
                     user_installed_tool_names=user_installed_tool_names,
                 )
                 # Attachment paths turn into an in-model note appended to the

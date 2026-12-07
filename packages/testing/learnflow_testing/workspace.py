@@ -88,7 +88,7 @@ def runtime(project_id: str = PROJECT_ID) -> ToolRuntime:
     return cast(
         "ToolRuntime",
         SimpleNamespace(
-            context=SimpleNamespace(project_id=project_id, canary_token=""),
+            context=SimpleNamespace(project_id=project_id),
             config={},
             stream_writer=None,
             tool_call_id="call-1",

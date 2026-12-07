@@ -26,19 +26,10 @@ AGENT_GUARD_DEGRADED = "agent.guard.degraded"
 
 # Agent security guard events - input checkpoint
 AGENT_GUARD_INPUT_CLASSIFIER_INJECTION = "agent.guard.input.classifier_injection"
-AGENT_GUARD_INPUT_CLASSIFIER_SUSPICIOUS = "agent.guard.input.classifier_suspicious"
 AGENT_GUARD_INPUT_CLASSIFIER_CLEAN = "agent.guard.input.classifier_clean"
 AGENT_GUARD_INPUT_DETERMINISTIC_HIT = "agent.guard.input.deterministic_hit"
 
-# Agent security guard events - output checkpoint
-AGENT_GUARD_OUTPUT_CLASSIFIER_INJECTION = "agent.guard.output.classifier_injection"
-AGENT_GUARD_OUTPUT_CLASSIFIER_SUSPICIOUS = "agent.guard.output.classifier_suspicious"
-AGENT_GUARD_OUTPUT_CLASSIFIER_CLEAN = "agent.guard.output.classifier_clean"
-AGENT_GUARD_OUTPUT_CANARY_LEAK = "agent.guard.output.canary_leak"
-AGENT_GUARD_OUTPUT_DETERMINISTIC_HIT = "agent.guard.output.deterministic_hit"
-
 # Agent runtime events
-AGENT_RUNTIME_CANARY_STREAM_ABORTED = "agent.runtime.canary.stream_aborted"
 AGENT_RUNTIME_PATH_DENIED = "agent.runtime.path_denied"
 
 # SIEM administrative events
@@ -68,17 +59,9 @@ EventType = Literal[
     "agent.guard.degraded",
     # Agent guard - input
     "agent.guard.input.classifier_injection",
-    "agent.guard.input.classifier_suspicious",
     "agent.guard.input.classifier_clean",
     "agent.guard.input.deterministic_hit",
-    # Agent guard - output
-    "agent.guard.output.classifier_injection",
-    "agent.guard.output.classifier_suspicious",
-    "agent.guard.output.classifier_clean",
-    "agent.guard.output.canary_leak",
-    "agent.guard.output.deterministic_hit",
     # Agent runtime
-    "agent.runtime.canary.stream_aborted",
     "agent.runtime.path_denied",
     # SIEM
     "siem.alert.acknowledged",

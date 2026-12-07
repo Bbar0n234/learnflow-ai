@@ -51,7 +51,6 @@ def build_subagent_graph(
     max_tokens: int,
     *,
     security_guard: SecurityGuard | None = None,
-    canary_token: str = "",
     tool_result_stub: str = "",
     report_tool_result: Callable[[ToolMessage], None] | None = None,
 ) -> StateGraph[Any, Any, Any, Any]:
@@ -97,7 +96,6 @@ def build_subagent_graph(
             tool_node,
             state,
             guard=security_guard,
-            canary_token=canary_token,
             tool_result_stub=tool_result_stub,
             on_result=report_tool_result,
         )

@@ -144,12 +144,7 @@ class GuardObserver:
         content: str,
         *,
         trace_ctx: dict[str, Any] | None = None,
-        enabled: bool = True,
     ) -> AsyncIterator[ObservationHandle]:
-        if not enabled:
-            yield ObservationHandle(None)
-            return
-
         trace_ctx = trace_ctx or {}
         top_level = bool(trace_ctx.get("top_level"))
 

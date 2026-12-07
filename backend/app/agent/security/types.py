@@ -29,10 +29,7 @@ def direction_of(checkpoint: Checkpoint) -> Direction:
 
 
 class DetectionLayer(StrEnum):
-    CANARY = "canary"
     UNICODE = "unicode"
-    FRAGMENT = "fragment"
-    PAIRED = "paired"
     LLM_CLASSIFIER = "llm_classifier"
     GRACEFUL_DEGRADATION = "graceful_degradation"
 
@@ -65,22 +62,6 @@ class ClassifierResult(BaseModel):
     reasoning: str | None = None
     retries: int = 0
     degraded: bool = False
-
-
-class PairedDetectorConfig(BaseModel):
-    min_compromised_tools: int = 3
-    min_params_per_tool: int = 1
-
-
-class FragmentDetectorConfig(BaseModel):
-    window_size: int = 60
-    stride: int = 30
-    min_unique_matches: int = 2
-
-
-class DetectorsConfig(BaseModel):
-    paired: PairedDetectorConfig = PairedDetectorConfig()
-    fragment: FragmentDetectorConfig = FragmentDetectorConfig()
 
 
 class CheckpointConfig(BaseModel):
@@ -122,6 +103,5 @@ class SecurityMessages(BaseModel):
 
 class SecurityConfig(BaseModel):
     llm_classifier: LLMClassifierConfig
-    detectors: DetectorsConfig = DetectorsConfig()
     checkpoints: dict[Checkpoint, CheckpointConfig] = {}
     messages: SecurityMessages = SecurityMessages()

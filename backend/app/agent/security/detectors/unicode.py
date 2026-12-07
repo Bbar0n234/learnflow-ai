@@ -4,7 +4,6 @@ import unicodedata
 from typing import Any
 
 from app.agent.security.detectors.base import Hit
-from app.agent.security.detectors.canary import check_canary_in_text
 from app.agent.security.types import Checkpoint, DetectionLayer
 
 # Unicode General Categories used in prompt injection attacks:
@@ -60,7 +59,6 @@ def sanitize_invisible_chars(text: str) -> str:
 
 __all__ = [
     "UnicodeDetector",
-    "check_canary_in_text",
     "detect_invisible_chars",
     "invisible_codepoints",
     "sanitize_invisible_chars",

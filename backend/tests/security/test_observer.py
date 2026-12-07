@@ -60,9 +60,7 @@ class _RaisingObservation:
 async def test_observe_disabled_yields_inert_handle() -> None:
     observer = GuardObserver(enabled=False)
 
-    async with observer.observe(
-        Checkpoint.TOOL_RESULT, "content", enabled=False
-    ) as handle:
+    async with observer.observe(Checkpoint.TOOL_RESULT, "content") as handle:
         assert isinstance(handle, ObservationHandle)
 
 
@@ -204,12 +202,12 @@ def test_finalize_propagates_detection_layer_and_details_into_metadata() -> None
         verdict=Verdict.INJECTION,
         checkpoint=Checkpoint.TOOL_RESULT,
         direction=Direction.INBOUND,
-        detection_layer=DetectionLayer.CANARY,
-        details={"reason": "canary-token-leak"},
+        detection_layer=DetectionLayer.UNICODE,
+        details={"reason": "invisible-chars"},
     )
 
     handle.finalize(result)
 
     metadata = guard_obs.update_calls[0]["metadata"]
-    assert metadata["detection_layer"] == DetectionLayer.CANARY.value
-    assert metadata["details"] == {"reason": "canary-token-leak"}
+    assert metadata["detection_layer"] == DetectionLayer.UNICODE.value
+    assert metadata["details"] == {"reason": "invisible-chars"}

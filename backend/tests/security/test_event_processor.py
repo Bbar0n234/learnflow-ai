@@ -68,12 +68,12 @@ def test_processor_folds_extra_fields_into_metadata() -> None:
     event_dict = {
         "security_event": True,
         "event_type": _EVENT_TYPE,
-        "detection_layer": "canary",  # extra, not a known field
+        "detection_layer": "unicode",  # extra, not a known field
     }
 
     processor("logger", "warning", event_dict)  # type: ignore[operator]
 
-    assert transport.published[0].metadata["detection_layer"] == "canary"
+    assert transport.published[0].metadata["detection_layer"] == "unicode"
 
 
 @pytest.mark.unit

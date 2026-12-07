@@ -33,16 +33,7 @@ from app.agent.graph_factory import GraphFactory
 from app.agent.runner import LangGraphAgentRunner
 from app.agent.security.classifier import LLMClassifier
 from app.agent.security.config import checkpoint_configs, load_security_config
-from app.agent.security.corpus import (
-    collect_fragment_corpus,
-    collect_tool_registry,
-)
-from app.agent.security.detectors import (
-    CanaryDetector,
-    FragmentDetector,
-    PairedToolIdentifierDetector,
-    UnicodeDetector,
-)
+from app.agent.security.detectors import UnicodeDetector
 from app.agent.security.detectors.base import DeterministicDetector
 from app.agent.security.guard import SecurityGuard
 from app.agent.security.observer import GuardObserver
@@ -458,26 +449,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             generate_image=generate_image,
         )
 
-        # Security guard — gated by LLM_DEFENSE_ENABLED (kill-switch, T3).
-        # When disabled, `_build_security_guard` returns None without
-        # constructing guard_llm, classifier, detectors or the fragment
-        # corpus — the flag must not pay for a guard-model instantiation it
-        # never uses. When enabled: must exist before MCP built-in
-        # validation so the startup guard can call it. Built here from
-        # internal_tools known so far, and rebuilt further below once
-        # `run_subagent` (another internal tool) is known — so
-        # PairedToolIdentifierDetector/FragmentDetector cover its
-        # identifier/description too, like every other internal tool. Safe to
-        # split this way: neither detector applies to Checkpoint.MCP_METADATA
-        # (see their `applies_to`), so the interim guard built here is
-        # complete for the one check it's used for below.
-        # `_build_security_guard` is defined separately in each branch below
-        # (rather than once, gated by an internal early-return) so that
-        # `classifier`/`guard_observer` — bound only on the enabled path —
-        # can never be referenced from a code path where they don't exist:
-        # the disabled-path closure captures nothing from the enabled branch
-        # at all, so there is no unbound-variable access for mypy or a
-        # future refactor to miss.
+        # Security guard — gated by LLM_DEFENSE_ENABLED (kill-switch). When
+        # disabled, the guard model, classifier and detectors are not
+        # constructed at all. When enabled, the guard must exist before MCP
+        # built-in validation so the startup check can call it.
+        security_guard: SecurityGuard | None = None
         if settings.llm_defense_enabled:
             guard_llm = create_guard_llm(settings, security_config)
             classifier = LLMClassifier(
@@ -487,56 +463,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 checkpoint_configs=checkpoint_configs(security_config),
             )
             guard_observer = GuardObserver(enabled=langfuse_enabled)
-
-            def _build_security_guard(
-                tools_for_corpus: list[BaseTool],
-            ) -> SecurityGuard | None:
-                fragment_corpus = collect_fragment_corpus(
-                    system_prompt=prompt_provider.load_file("system"),
-                    guard_classifier_prompt=prompt_provider.load_file(
-                        "security-classifier"
-                    ),
-                    internal_tools=tools_for_corpus,
-                    security_preamble=prompt_fragments.security_preamble,
-                )
-                registry = collect_tool_registry(tools_for_corpus)
-                detectors: list[DeterministicDetector] = [
-                    CanaryDetector(),
-                    UnicodeDetector(),
-                    PairedToolIdentifierDetector(
-                        registry,
-                        min_compromised_tools=security_config.detectors.paired.min_compromised_tools,
-                        min_params_per_tool=security_config.detectors.paired.min_params_per_tool,
-                    ),
-                    FragmentDetector(
-                        fragment_corpus,
-                        window_size=security_config.detectors.fragment.window_size,
-                        stride=security_config.detectors.fragment.stride,
-                        min_unique_matches=security_config.detectors.fragment.min_unique_matches,
-                    ),
-                ]
-                guard = SecurityGuard(
-                    detectors=detectors,
-                    classifier=classifier,
-                    observer=guard_observer,
-                    config=security_config,
-                )
-                logger.info(
-                    "security guard initialized",
-                    guard_model=security_config.llm_classifier.model,
-                    corpus_items=len(fragment_corpus),
-                    tool_registry_size=len(registry),
-                )
-                return guard
+            detectors: list[DeterministicDetector] = [UnicodeDetector()]
+            security_guard = SecurityGuard(
+                detectors=detectors,
+                classifier=classifier,
+                observer=guard_observer,
+                config=security_config,
+            )
+            logger.info(
+                "security guard initialized",
+                guard_model=security_config.llm_classifier.model,
+            )
         else:
             logger.info("security guard disabled by flag")
-
-            def _build_security_guard(
-                tools_for_corpus: list[BaseTool],
-            ) -> SecurityGuard | None:
-                return None
-
-        security_guard = _build_security_guard(internal_tools)
 
         # Built-in MCP validation: fetch remote tools/list + run guard. A
         # server that fails the fetch or the guard check is excluded from the
@@ -597,19 +536,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 prompt_provider=prompt_provider,
                 settings=settings,
                 tool_pool=subagent_tool_pool,
-                # The interim guard (built from internal_tools *before*
-                # run_subagent is appended below) — not the rebuilt one at
-                # the bottom of this block. Using the interim guard here (as
-                # opposed to reordering to build the final guard first) is
-                # deliberate: the final guard's only difference is that
-                # PairedToolIdentifierDetector/FragmentDetector also cover
-                # `run_subagent`'s own identifier/description, which is
-                # irrelevant to the checks a subagent's *own* tool loop runs
-                # (web-research's tools are search_web/read_url, never run_subagent
-                # — excluded from the pool by SubagentRunner's constructor
-                # invariant). Avoids a circular dependency: the final guard
-                # needs `run_subagent` in internal_tools, which needs this
-                # Runner to exist first.
                 security_guard=security_guard,
                 security_messages=security_config.messages,
             )
@@ -626,11 +552,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 generate_image=generate_image,
                 run_subagent=run_subagent,
             )
-            # Rebuild the guard so PairedToolIdentifierDetector/
-            # FragmentDetector cover `run_subagent`'s identifier/description
-            # too — see the comment on the first `_build_security_guard`
-            # call above for why this reorder is safe.
-            security_guard = _build_security_guard(internal_tools)
             logger.info(
                 "run_subagent tool registered",
                 tool_pool_size=len(subagent_tool_pool),
@@ -668,9 +589,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         app.state.tool_resolver = tool_resolver
 
-        if settings.llm_defense_enabled and not settings.canary_secret:
-            logger.warning("CANARY_SECRET not configured, canary protection disabled")
-
         checkpoint_history = CheckpointHistory(checkpointer)
         agent_tracer = AgentRunTracer(enabled=langfuse_enabled)
 
@@ -681,9 +599,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             history=checkpoint_history,
             error_messages=error_messages,
             tool_resolver=tool_resolver,
-            canary_secret=settings.canary_secret
-            if settings.llm_defense_enabled
-            else "",
             checkpointer=checkpointer,
             prompt_fragments=prompt_fragments,
         )

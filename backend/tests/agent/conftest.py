@@ -263,7 +263,7 @@ def store() -> InMemoryStore:
 
 @pytest.fixture
 def agent_context() -> AgentContext:
-    return AgentContext(project_id="proj-1", user_id="user-1", canary_token="")
+    return AgentContext(project_id="proj-1", user_id="user-1")
 
 
 GraphBuilderFn = Any

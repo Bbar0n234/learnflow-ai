@@ -22,10 +22,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/dropdown-menu";
-import {
-  isSecurityViolation,
-  SECURITY_VIOLATION_MESSAGE,
-} from "@/shared/lib/security-error";
 import { getApiErrorMessage } from "@/shared/lib/api-error";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -338,11 +334,7 @@ export function SphereEditor({
         </div>
 
         {/* Error message */}
-        {isSecurityViolation(error) ? (
-          <p className="shrink-0 px-6 pt-3 text-sm text-destructive">
-            {SECURITY_VIOLATION_MESSAGE}
-          </p>
-        ) : error ? (
+        {error ? (
           <p className="shrink-0 px-6 pt-3 text-sm text-destructive">
             {getApiErrorMessage(error)}
           </p>

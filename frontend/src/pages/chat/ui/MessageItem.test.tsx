@@ -445,21 +445,6 @@ describe("вложения user-сообщения", () => {
     expect(screen.queryAllByRole("link")).toHaveLength(0);
     expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
-
-  it("заблокированное сообщение не показывает ни чипов, ни текста", () => {
-    renderMessage(
-      userMessage({
-        redacted: true,
-        attachments: [{ path: "uploads/notes.md", title: "notes.md" }],
-      }),
-    );
-
-    expect(
-      screen.getByText("[Сообщение скрыто в целях безопасности]"),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("notes.md")).not.toBeInTheDocument();
-    expect(screen.queryByText("Разбери этот конспект")).not.toBeInTheDocument();
-  });
 });
 
 // Карточка артефакта рождается из части хода, а не из отдельного поля
@@ -565,25 +550,6 @@ describe("рассуждения и совместимость", () => {
     renderMessage(legacy);
 
     expect(screen.getByText("Ответ из старого кэша")).toBeInTheDocument();
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
-  });
-
-  it("заблокированный ход показывает одну заглушку и ни одной строки действий", () => {
-    renderMessage({
-      ...message([
-        toolCallPart(),
-        { type: "text", content: "секретный ответ" },
-      ]),
-      redacted: true,
-    });
-
-    // Редакция вытесняет ход целиком: ни рассуждений, ни строк вызовов
-    // заблокированного хода на экране не остаётся.
-    expect(
-      screen.getByText("[Сообщение скрыто в целях безопасности]"),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/Искал в интернете/)).not.toBeInTheDocument();
-    expect(screen.queryByText("секретный ответ")).not.toBeInTheDocument();
     expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
 });

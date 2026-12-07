@@ -173,8 +173,6 @@ function StatusMeta({ status }: { status: FeedItemStatus }) {
       );
     case "pending":
       return <span>не завершён</span>;
-    case "cancelled":
-      return <span>отменено</span>;
     case "running":
       return null;
   }

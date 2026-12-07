@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import type { FeedItemStatus, ToolCallFeedItem } from "@/shared/lib/agent-feed";
@@ -52,5 +53,16 @@ describe("ActivityRow — статусная мета", () => {
     expect(container.querySelector(".lucide-x")).toHaveClass(
       "text-destructive",
     );
+  });
+
+  it("показывает преподавателю причину отказа защиты данных в развороте", async () => {
+    const reason =
+      "Вызов не выполнен политикой защиты данных: адрес не из корпуса. Измени запрос";
+    render(<ActivityRow item={{ ...toolCall("error"), result: reason }} />);
+
+    expect(screen.getByText("ошибка")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button"));
+
+    expect(screen.getByText(reason)).toBeInTheDocument();
   });
 });

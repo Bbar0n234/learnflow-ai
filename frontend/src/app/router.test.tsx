@@ -110,7 +110,6 @@ describe("AppRoutes — chat screens", () => {
         HttpResponse.json({
           thread_id: CHAT_ID,
           title: "Производные",
-          security_blocked: false,
           messages: [
             {
               id: "m-1",

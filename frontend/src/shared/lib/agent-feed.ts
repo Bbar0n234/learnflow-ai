@@ -21,12 +21,7 @@ import type { SSEEvent } from "@/shared/api/sse";
  * `pending` — вызов без парного результата, ход оборвался (приезжает из
  * истории, streaming.md § История: typed parts).
  */
-export type FeedItemStatus =
-  | "running"
-  | "success"
-  | "error"
-  | "pending"
-  | "cancelled";
+export type FeedItemStatus = "running" | "success" | "error" | "pending";
 
 export interface ReasoningFeedItem {
   id: string;
@@ -96,12 +91,6 @@ export type AgentFeedItem =
 export interface AgentFeedState {
   /** Элементы ленты в порядке прихода событий / порядке parts. */
   feed: AgentFeedItem[];
-  /**
-   * Ход отредактирован по security-блокировке: лента заменена заглушкой и
-   * дальше не мутирует — события, пришедшие после терминального, её не
-   * дописывают.
-   */
-  redacted: boolean;
 }
 
 /**
@@ -217,11 +206,8 @@ function startedCall(
   };
 }
 
-function withFeed(
-  state: AgentFeedState,
-  feed: AgentFeedItem[],
-): AgentFeedState {
-  return { feed, redacted: state.redacted };
+function withFeed(feed: AgentFeedItem[]): AgentFeedState {
+  return { feed };
 }
 
 /**
@@ -237,23 +223,17 @@ export function applyStreamEvent(
   event: SSEEvent,
   now: number = Date.now(),
 ): AgentFeedState {
-  if (state.redacted) return state;
-
   switch (event.type) {
     case "reasoning_chunk":
-      return withFeed(
-        state,
-        appendChunk(state.feed, "reasoning", event.content),
-      );
+      return withFeed(appendChunk(state.feed, "reasoning", event.content));
 
     case "text_chunk":
-      return withFeed(state, appendChunk(state.feed, "text", event.content));
+      return withFeed(appendChunk(state.feed, "text", event.content));
 
     case "tool_call_started": {
       // Повторный анонс того же вызова строку не задваивает.
       if (findFeedCall(state.feed, event.call_id) !== null) return state;
       return withFeed(
-        state,
         appendAt(state.feed, event.parent_call_id, () =>
           startedCall(event.call_id, event.tool, now),
         ),
@@ -266,7 +246,7 @@ export function applyStreamEvent(
         args: event.args,
         argsTruncated: event.truncated,
       }));
-      return feed === null ? state : withFeed(state, feed);
+      return feed === null ? state : withFeed(feed);
     }
 
     case "tool_result": {
@@ -279,31 +259,20 @@ export function applyStreamEvent(
         durationMs: elapsed(item, now),
       });
       const feed = updateCall(state.feed, event.call_id, close);
-      if (feed !== null) return withFeed(state, feed);
+      if (feed !== null) return withFeed(feed);
       // Результат без анонса: строку всё равно показываем — имя инструмента
       // приезжает вместе с результатом.
       return withFeed(
-        state,
         appendAt(state.feed, event.parent_call_id, () =>
           close(startedCall(event.call_id, event.tool, now)),
         ),
       );
     }
 
-    case "tool_call_cancelled": {
-      const feed = updateCall(state.feed, event.call_id, (item) => ({
-        ...item,
-        status: "cancelled",
-        durationMs: elapsed(item, now),
-      }));
-      return feed === null ? state : withFeed(state, feed);
-    }
-
     case "agent_event": {
       // Неизвестный kind модель не роняет — он просто не даёт строки.
       if (event.kind !== COMPACTION_KIND) return state;
       return withFeed(
-        state,
         appendAt(state.feed, event.parent_call_id, (siblings) => ({
           id: itemId("agent_event", siblings),
           type: "agent_event",
@@ -316,31 +285,6 @@ export function applyStreamEvent(
     default:
       return state;
   }
-}
-
-/**
- * Редакция хода по `security_block`: вся лента схлопывается в единственный
- * текстовый элемент-заглушку — ту же форму, что отдаёт история
- * (streaming.md § История: typed parts — redacted-сообщение отдаёт один
- * `text`-part, без `reasoning`). Ни строки рассуждений, ни строк вызовов
- * заблокированного хода в состоянии не остаётся.
- *
- * Заглушку, которую читает пользователь, рисует история: блокировка терминальна
- * и гасит живой регион вместе с лентой (`stores/stream-store.ts` → `redact`),
- * поэтому текст отсюда на экран не попадает — иначе он был бы виден дважды,
- * рядом с той же заглушкой из отрефетченной истории. Работу здесь делают оба
- * поля: `redacted: true` глушит события, приходящие после терминального, а
- * схлопнутая лента держит инвариант «live = история» на уровне состояния — что
- * бы регион ни отрисовал, показать строки заблокированного хода он не сможет.
- *
- * Прежнего состояния операция не читает — заглушка вытесняет ленту целиком,
- * поэтому аргумента состояния у неё нет.
- */
-export function redactFeed(stubText: string): AgentFeedState {
-  return {
-    feed: [{ id: itemId("text", []), type: "text", content: stubText }],
-    redacted: true,
-  };
 }
 
 /**

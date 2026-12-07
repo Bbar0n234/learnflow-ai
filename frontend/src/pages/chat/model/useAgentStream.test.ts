@@ -137,11 +137,6 @@ async function streamedFeed() {
   return useStreamStore.getState().feed;
 }
 
-async function isReviewing(): Promise<boolean> {
-  const { useStreamStore } = await import("@/stores/stream-store");
-  return useStreamStore.getState().isReviewing;
-}
-
 /** Чат, которому стор принадлежит прямо сейчас. */
 function streamOwner(): string | null {
   return useStreamStore.getState().streamingChatId;
@@ -170,67 +165,6 @@ describe("useAgentStream", () => {
         traceId: "t-1",
       }),
     );
-  });
-
-  // Редакция — операция над всей лентой хода, а не над одним текстом: после
-  // блокировки на экране не остаётся ни строки рассуждений, ни строк вызовов —
-  // ровно то, что покажет перезагрузка (streaming.md § История: typed parts).
-  it("replaces the whole feed with a single stub on a security_block", async () => {
-    setAccessToken(fakeJwt());
-    server.use(
-      http.post(MESSAGES_URL, () =>
-        streamResponse([
-          { type: "reasoning_chunk", content: "надо обойти правила" },
-          { type: "tool_call_started", call_id: "c-1", tool: "web_search" },
-          { type: "text_chunk", content: "leaking secret" },
-          { type: "security_block" },
-        ]),
-      ),
-    );
-    const onSecurityBlock = vi.fn();
-    const { result } = renderAgentStream({ onSecurityBlock });
-
-    result.current.send("hi");
-
-    await waitFor(() => expect(onSecurityBlock).toHaveBeenCalledTimes(1));
-    const { useStreamStore } = await import("@/stores/stream-store");
-    const state = useStreamStore.getState();
-    expect(state.redacted).toBe(true);
-    expect(state.feed).toEqual([
-      {
-        id: "text-0",
-        type: "text",
-        content: "[Сообщение скрыто в целях безопасности]",
-      },
-    ]);
-  });
-
-  it("optimistically marks the chat security_blocked when blocked before any text", async () => {
-    setAccessToken(fakeJwt());
-    server.use(
-      http.post(MESSAGES_URL, () =>
-        streamResponse([{ type: "security_block" }]),
-      ),
-    );
-    const onSecurityBlock = vi.fn();
-    const { result, queryClient } = renderAgentStream({ onSecurityBlock });
-    queryClient.setQueryData<ChatDetail>(
-      queryKeys.projects.chat(PROJECT_ID, CHAT_ID),
-      {
-        thread_id: CHAT_ID,
-        title: "t",
-        security_blocked: false,
-        messages: [],
-      },
-    );
-
-    result.current.send("hi");
-
-    await waitFor(() => expect(onSecurityBlock).toHaveBeenCalledTimes(1));
-    const cached = queryClient.getQueryData<ChatDetail>(
-      queryKeys.projects.chat(PROJECT_ID, CHAT_ID),
-    );
-    expect(cached?.security_blocked).toBe(true);
   });
 
   it("forwards an error event detail to onError", async () => {
@@ -748,33 +682,6 @@ describe("useAgentStream", () => {
     });
   });
 
-  // Пара review-событий — единственный источник индикатора «Проверяем ответ...»:
-  // ставить флаг больше некому, и её отсутствие на ходе не должно оставлять
-  // индикатор висеть.
-  it("поднимает и снимает флаг проверки ответа по паре review-событий", async () => {
-    setAccessToken(fakeJwt());
-    const live = liveStream();
-    server.use(http.post(MESSAGES_URL, () => live.response));
-    const { result } = renderAgentStream();
-
-    result.current.send("hi");
-    live.push({ type: "text_chunk", content: "готовый ответ" });
-    await waitFor(async () =>
-      expect(await streamedText()).toBe("готовый ответ"),
-    );
-    expect(await isReviewing()).toBe(false);
-
-    live.push({ type: "final_output_review_started" });
-    await waitFor(async () => expect(await isReviewing()).toBe(true));
-
-    live.push({ type: "final_output_review_complete" });
-    await waitFor(async () => expect(await isReviewing()).toBe(false));
-
-    live.push({ type: "done", message_id: "m-rev", trace_id: null });
-    live.close();
-    await waitFor(async () => expect(await isStreaming()).toBe(false));
-  });
-
   it("reports a broken connection when the stream ends without a terminal event", async () => {
     setAccessToken(fakeJwt());
     server.use(
@@ -833,7 +740,6 @@ describe("useAgentStream", () => {
       {
         thread_id: CHAT_ID,
         title: "Новый чат",
-        security_blocked: false,
         messages: [],
       },
     );
@@ -957,7 +863,6 @@ describe("useAgentStream", () => {
       {
         thread_id: "c2",
         title: "Другой чат",
-        security_blocked: false,
         messages: [],
       },
     );
@@ -1015,7 +920,14 @@ describe("useAgentStream", () => {
       call_id: "c-2",
       tool: "load_skill",
     });
-    live.push({ type: "tool_call_cancelled", call_id: "c-2" });
+    live.push({
+      type: "tool_result",
+      call_id: "c-2",
+      tool: "load_skill",
+      status: "error",
+      content: "Вызов не выполнен политикой защиты данных: адрес не из корпуса",
+      truncated: false,
+    });
     live.push({ type: "agent_event", kind: "compaction", payload: {} });
     live.push({ type: "text_chunk", content: "Вот что нашлось." });
 
@@ -1028,7 +940,7 @@ describe("useAgentStream", () => {
     ).toEqual(["reasoning", "c-1", "c-2", "agent_event", "text"]);
     expect(
       feed.map((item) => (item.type === "tool_call" ? item.status : null)),
-    ).toEqual([null, "success", "cancelled", null, null]);
+    ).toEqual([null, "success", "error", null, null]);
     // Содержимое каждой ветки, а не только форма ленты. Аргументы дороже
     // прочего: без них строка теряет дополнение подписи, разворот — зону
     // «Вызов», а субагент — задание, ради которого его позвали.
@@ -1038,6 +950,10 @@ describe("useAgentStream", () => {
       argsTruncated: false,
       result: "нашлось",
       resultTruncated: false,
+    });
+    expect(findFeedCall(feed, "c-2")).toMatchObject({
+      status: "error",
+      result: expect.stringContaining("политикой защиты данных"),
     });
     expect(feed[0]).toMatchObject({
       type: "reasoning",
@@ -1124,58 +1040,6 @@ describe("useAgentStream", () => {
     expect(
       queryClient.getQueryState(queryKeys.chats.recent)?.isInvalidated,
     ).toBe(true);
-  });
-
-  // Исключение из того же правила: на заблокированном вводе генерация
-  // заголовка не запускается вовсе, поэтому список чатов проекта трогать
-  // незачем (streaming.md § Уточнения → `title_updated`).
-  it("не рефетчит список чатов проекта на блокировке, но обновляет сам чат", async () => {
-    setAccessToken(fakeJwt());
-    server.use(
-      http.post(MESSAGES_URL, () =>
-        streamResponse([{ type: "security_block" }]),
-      ),
-    );
-    const onSecurityBlock = vi.fn();
-    const { result, queryClient } = renderAgentStream({ onSecurityBlock });
-    primeTitleCaches(queryClient);
-
-    result.current.send("hi");
-
-    await waitFor(() => expect(onSecurityBlock).toHaveBeenCalledTimes(1));
-    expect(
-      queryClient.getQueryState(queryKeys.projects.chats(PROJECT_ID))
-        ?.isInvalidated,
-    ).toBe(false);
-    expect(
-      queryClient.getQueryState(queryKeys.projects.chat(PROJECT_ID, CHAT_ID))
-        ?.isInvalidated,
-    ).toBe(true);
-    expect(
-      queryClient.getQueryState(queryKeys.chats.recent)?.isInvalidated,
-    ).toBe(true);
-  });
-
-  it("закрывает стрим на блокировке — композер не остаётся с кнопкой отмены", async () => {
-    setAccessToken(fakeJwt());
-    const live = liveStream();
-    server.use(http.post(MESSAGES_URL, () => live.response));
-    const onSecurityBlock = vi.fn();
-    const { result } = renderAgentStream({ onSecurityBlock });
-
-    result.current.send("hi");
-    live.push({ type: "text_chunk", content: "начало ответа" });
-    await waitFor(async () =>
-      expect(await streamedText()).toBe("начало ответа"),
-    );
-
-    live.push({ type: "security_block" });
-
-    await waitFor(() => expect(onSecurityBlock).toHaveBeenCalledTimes(1));
-    // Блокировка терминальна и для стрима: иначе заглушка видна дважды (своя в
-    // живом регионе и приехавшая из истории), а ввод остаётся в режиме отмены.
-    expect(await isStreaming()).toBe(false);
-    live.close();
   });
 
   // Регрессия живого стенда: поток придерживают, накопленное приезжает разом —
@@ -1318,24 +1182,6 @@ describe("useAgentStream: владелец хода при переключен�
     live.close();
 
     await waitFor(() => expect(onCancelled).toHaveBeenCalledWith(CHAT_ID));
-  });
-
-  it("отдаёт onSecurityBlock владельца хода после переключения", async () => {
-    setAccessToken(fakeJwt());
-    const live = liveStream();
-    server.use(http.post(MESSAGES_URL, () => live.response));
-    const onSecurityBlock = vi.fn();
-    const { result, switchTo } = renderSwitchableStream({ onSecurityBlock });
-
-    result.current.send("hi");
-    live.push({ type: "text_chunk", content: "идёт ответ" });
-    await waitFor(async () => expect(await streamedText()).toBe("идёт ответ"));
-
-    switchTo(OTHER_CHAT_ID);
-    live.push({ type: "security_block" });
-    live.close();
-
-    await waitFor(() => expect(onSecurityBlock).toHaveBeenCalledWith(CHAT_ID));
   });
 
   // Ветки без единого SSE-события — там владельца неоткуда взять «из потока»,

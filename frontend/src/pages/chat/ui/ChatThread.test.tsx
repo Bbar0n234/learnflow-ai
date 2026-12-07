@@ -106,7 +106,6 @@ function emptyChat() {
   return HttpResponse.json({
     thread_id: CHAT_ID,
     title: "Новый чат",
-    security_blocked: false,
     messages: [],
   });
 }
@@ -122,7 +121,6 @@ function otherChat() {
   return HttpResponse.json({
     thread_id: OTHER_CHAT_ID,
     title: "Соседний чат",
-    security_blocked: false,
     messages: [
       {
         id: "m-other",
@@ -163,7 +161,6 @@ function recordingChat() {
       HttpResponse.json({
         thread_id: CHAT_ID,
         title: "Новый чат",
-        security_blocked: false,
         messages: persisted,
       }),
     ),
@@ -409,7 +406,6 @@ describe("ChatThread — first message handed over by the entry path", () => {
         HttpResponse.json({
           thread_id: CHAT_ID,
           title: "Производные",
-          security_blocked: false,
           messages: [
             {
               id: "m-old",
@@ -525,7 +521,6 @@ describe("ChatThread — first message handed over by the entry path", () => {
         return HttpResponse.json({
           thread_id: CHAT_ID,
           title: "Новый чат",
-          security_blocked: false,
           messages: persisted,
         });
       }),
@@ -865,11 +860,6 @@ describe("ChatThread — состояние принадлежит чату, в 
   it.each<[string, Record<string, unknown>, string]>([
     ["cancelled", { type: "cancelled" }, "Генерация остановлена"],
     ["error", { type: "error", detail: STREAM_ERROR }, STREAM_ERROR],
-    [
-      "security_block",
-      { type: "security_block" },
-      "Ход остановлен системой безопасности",
-    ],
   ])(
     "оставляет исход хода (%s) в чате-владельце, а не в открытом чате",
     async (_event, terminal, expectedText) => {
@@ -988,7 +978,6 @@ describe("ChatThread — состояние принадлежит чату, в 
         HttpResponse.json({
           thread_id: CHAT_ID,
           title: "Новый чат",
-          security_blocked: false,
           messages: persisted,
         }),
       ),
@@ -1050,7 +1039,6 @@ describe("ChatThread — состояние принадлежит чату, в 
         HttpResponse.json({
           thread_id: CHAT_ID,
           title: "Новый чат",
-          security_blocked: false,
           messages: persisted,
         }),
       ),
@@ -1143,7 +1131,6 @@ describe("ChatThread — состояния загрузки и ошибки", (
         return HttpResponse.json({
           thread_id: CHAT_ID,
           title: "Производные",
-          security_blocked: false,
           messages: [
             {
               id: "m-old",

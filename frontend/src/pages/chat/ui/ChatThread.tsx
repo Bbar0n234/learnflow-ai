@@ -102,18 +102,6 @@ export function ChatThread() {
     );
   }, []);
 
-  const handleSecurityBlock = useCallback((ownerChatId: string) => {
-    // Server-side already persisted the user message + redacted placeholder
-    // and we invalidated the chat query — drop the optimistic local copy
-    // to avoid duplicates after refetch.
-    setLocalMessages((prev) =>
-      prev !== null && prev.chatId === ownerChatId ? null : prev,
-    );
-    // Заглушку заблокированного хода показывает история; карточка объясняет,
-    // почему ход схлопнулся и почему ввод заблокирован.
-    setEndNotice({ chatId: ownerChatId, reason: "blocked" });
-  }, []);
-
   const handleCancelled = useCallback((ownerChatId: string) => {
     // Хук уже инвалидировал detail: отменённый ход приезжает из истории вместе
     // с незавершёнными вызовами. Оптимистичную копию снимаем по той же причине,
@@ -128,7 +116,6 @@ export function ChatThread() {
     onDone: handleDone,
     onError: (ownerChatId, detail) =>
       setStreamError({ chatId: ownerChatId, detail }),
-    onSecurityBlock: handleSecurityBlock,
     onCancelled: handleCancelled,
   });
 
@@ -329,12 +316,6 @@ export function ChatThread() {
           onSend={handleSend}
           isStreaming={isStreaming}
           onCancel={cancel}
-          disabled={data?.security_blocked}
-          placeholder={
-            data?.security_blocked
-              ? "Чат заблокирован системой безопасности"
-              : undefined
-          }
         />
         {/* Ошибка загрузки вложения — inline под композером, не тост (§
             Тайминг, A14): текст пришёл из ответа сервера, файл и текст

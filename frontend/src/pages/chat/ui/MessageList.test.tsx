@@ -10,7 +10,6 @@ import {
   type AgentFeedItem,
   type AgentFeedState,
 } from "@/shared/lib/agent-feed";
-import { useStreamStore } from "@/stores/stream-store";
 import { renderWithProviders } from "@/test/test-utils";
 
 import { MessageItem } from "./MessageItem";
@@ -29,7 +28,7 @@ beforeAll(() => {
 
 /** Лента, собранная тем же редьюсером, что работает в сторе на live-потоке. */
 function feedFrom(events: SSEEvent[]): AgentFeedItem[] {
-  const initial: AgentFeedState = { feed: [], redacted: false };
+  const initial: AgentFeedState = { feed: [] };
   return events.reduce(
     (state, event) => applyStreamEvent(state, event),
     initial,
@@ -396,18 +395,6 @@ describe("MessageList — живость ленты", () => {
     expect(screen.getByText("надо поискать")).toBeInTheDocument();
   });
 
-  it("меняет строку-паузу на индикатор проверки ответа", () => {
-    useStreamStore.getState().startStream("chat-1");
-    useStreamStore.getState().setReviewing("chat-1", true);
-
-    renderFeed([]);
-
-    expect(screen.getByText("Проверяем ответ...")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("status", { name: "Агент думает" }),
-    ).not.toBeInTheDocument();
-  });
-
   it("сворачивает рассуждение, когда поток ушёл в следующее действие", () => {
     renderFeed(
       feedFrom([
@@ -745,15 +732,6 @@ describe("MessageList — терминальные состояния", () => {
     renderFeed([], { isStreaming: false, endNotice: "cancelled" });
 
     expect(screen.getByText("Генерация остановлена")).toBeInTheDocument();
-  });
-
-  it("ставит generic-карточку блокировки без деталей срабатывания", () => {
-    renderFeed([], { isStreaming: false, endNotice: "blocked" });
-
-    expect(
-      screen.getByText("Ход остановлен системой безопасности"),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("Генерация остановлена")).not.toBeInTheDocument();
   });
 
   it("не показывает терминальное уведомление, пока ход идёт", () => {

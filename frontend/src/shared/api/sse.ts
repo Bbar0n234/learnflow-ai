@@ -25,7 +25,6 @@ export type SSEEvent =
       truncated: boolean;
       parent_call_id?: string;
     }
-  | { type: "tool_call_cancelled"; call_id: string }
   | {
       type: "tool_result";
       call_id: string;
@@ -59,11 +58,7 @@ export type SSEEvent =
       // превышение лимита размера (§ Эмиссия artifact_updated, design-brief).
       diff: { added: number; removed: number } | null;
     }
-  | { type: "final_output_review_started" }
-  | { type: "final_output_review_complete" }
   | { type: "title_updated"; title: string }
-  // Payload всегда пуст: reason/checkpoint/detection_layer сервер наружу не отдаёт.
-  | { type: "security_block" }
   | { type: "cancelled" }
   | { type: "error"; detail: string }
   | { type: "done"; message_id?: string; trace_id?: string };
@@ -90,15 +85,11 @@ const KNOWN_SSE_EVENT_TYPES: ReadonlySet<string> = new Set<SSEEventType>([
   "text_chunk",
   "tool_call_started",
   "tool_call_args",
-  "tool_call_cancelled",
   "tool_result",
   "agent_event",
   "artifact_created",
   "artifact_updated",
-  "final_output_review_started",
-  "final_output_review_complete",
   "title_updated",
-  "security_block",
   "cancelled",
   "error",
   "done",

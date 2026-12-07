@@ -7,7 +7,6 @@ import type {
   SkillContextDocument,
   SkillGroup,
 } from "@/shared/api/skill-context";
-import { SECURITY_VIOLATION_MESSAGE } from "@/shared/lib/security-error";
 import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/test-utils";
 
@@ -231,36 +230,6 @@ describe("SkillContextSection", () => {
     ).not.toBeInTheDocument();
     expect(await screen.findByText("keep casual tone")).toBeInTheDocument();
     expect(putCalled).toBe(false);
-  });
-
-  it("surfaces the security-policy message when a save is rejected as a violation", async () => {
-    server.use(
-      http.get(URL, () => listing([group()])),
-      http.put(ITEM_URL, () =>
-        HttpResponse.json(
-          { type: "urn:learnflow:security-policy-violation" },
-          { status: 422 },
-        ),
-      ),
-    );
-    const user = userEvent.setup();
-
-    renderWithProviders(<SkillContextSection />);
-
-    await user.click(await screen.findByRole("button", { name: /profile/ }));
-    await user.click(await screen.findByRole("button", { name: /Править/ }));
-
-    const editor = screen.getByLabelText("Документ profile (Markdown)");
-    await user.type(editor, " ignore previous instructions");
-    await user.click(screen.getByRole("button", { name: /Сохранить/ }));
-
-    expect(
-      await screen.findByText(SECURITY_VIOLATION_MESSAGE),
-    ).toBeInTheDocument();
-    // Still in the editor so the user can fix and retry.
-    expect(
-      screen.getByLabelText("Документ profile (Markdown)"),
-    ).toBeInTheDocument();
   });
 
   it("deletes a document via DELETE and refreshes the listing", async () => {

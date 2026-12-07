@@ -50,7 +50,6 @@ function baseHandlers() {
             project_id: "p1",
             project_name: "Матан",
             updated_at: "2026-07-01T10:00:00Z",
-            security_blocked: false,
           },
         ],
         total: 1,

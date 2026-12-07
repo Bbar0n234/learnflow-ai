@@ -10,13 +10,11 @@ export interface Chat {
   title: string;
   created_at: string;
   updated_at: string;
-  security_blocked: boolean;
 }
 
 export interface ChatDetail {
   thread_id: string;
   title: string;
-  security_blocked: boolean;
   messages: Message[];
 }
 
@@ -67,7 +65,6 @@ export interface Message {
   created_at: string | null;
   trace_id?: string | null;
   feedback_score?: boolean | null;
-  redacted?: boolean;
   /**
    * Поле обязано переживать отсутствие в ответе: старые кэши и degraded-случаи
    * дают пустой список, и сообщение рендерится по плоскому `content`.
@@ -88,7 +85,6 @@ export interface RecentChat {
   project_id: string;
   project_name: string;
   updated_at: string;
-  security_blocked: boolean;
 }
 
 export interface UpdateChatRequest {

@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { SECURITY_VIOLATION_MESSAGE } from "@/shared/lib/security-error";
 import { server } from "@/test/msw/server";
 import { renderWithProviders } from "@/test/test-utils";
 
@@ -53,28 +52,5 @@ describe("CustomInstructionsSection", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled(),
     );
-  });
-
-  it("shows the security-policy message when the save is rejected as a violation", async () => {
-    server.use(
-      http.get(URL, () => HttpResponse.json({ content: "initial" })),
-      http.put(URL, () =>
-        HttpResponse.json(
-          { type: "urn:learnflow:security-policy-violation" },
-          { status: 422 },
-        ),
-      ),
-    );
-    const user = userEvent.setup();
-
-    renderWithProviders(<CustomInstructionsSection />);
-    const textarea = await screen.findByDisplayValue("initial");
-
-    await user.type(textarea, " bad");
-    await user.click(screen.getByRole("button", { name: "Сохранить" }));
-
-    expect(
-      await screen.findByText(SECURITY_VIOLATION_MESSAGE),
-    ).toBeInTheDocument();
   });
 });

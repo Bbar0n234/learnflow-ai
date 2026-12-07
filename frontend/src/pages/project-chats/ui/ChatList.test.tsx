@@ -32,7 +32,6 @@ function chat(over: Partial<Chat> = {}): Chat {
     title: "Производные",
     created_at: "2026-07-01T10:00:00Z",
     updated_at: "2026-07-01T10:00:00Z",
-    security_blocked: false,
     ...over,
   };
 }

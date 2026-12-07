@@ -12,10 +12,6 @@ import { Button } from "@/shared/ui/button";
 import { MarkdownRenderer } from "@/shared/ui/MarkdownRenderer";
 import { LoadingState } from "@/shared/ui/StateScreen";
 import { cn } from "@/shared/lib/utils";
-import {
-  isSecurityViolation,
-  SECURITY_VIOLATION_MESSAGE,
-} from "@/shared/lib/security-error";
 
 /** Русская плюрализация: 1 скилл / 2 скилла / 5 скиллов. */
 function pluralizeRu(n: number, one: string, few: string, many: string) {
@@ -122,11 +118,6 @@ function SkillDocumentRow({
                   Отмена
                 </Button>
               </div>
-              {isSecurityViolation(update.error) && (
-                <p className="mt-2 text-sm text-destructive">
-                  {SECURITY_VIOLATION_MESSAGE}
-                </p>
-              )}
             </div>
           ) : (
             <>

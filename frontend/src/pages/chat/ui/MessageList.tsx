@@ -1,12 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { Message } from "@/shared/api/chats";
 import { groupFeedBlocks, type AgentFeedItem } from "@/shared/lib/agent-feed";
-import { useStreamStore } from "@/stores/stream-store";
 import { MessageItem } from "./MessageItem";
 import { MarkdownRenderer } from "@/shared/ui/MarkdownRenderer";
 import { ActivityFeed } from "./ActivityFeed";
 import { ActivityPauseRow } from "./ActivityPauseRow";
-import { ReviewIndicator } from "./ReviewIndicator";
 import { StreamEndNotice, type StreamEndReason } from "./StreamEndNotice";
 
 interface MessageListProps {
@@ -139,7 +137,6 @@ export function MessageList({
   endNotice,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
-  const isReviewing = useStreamStore((s) => s.isReviewing);
   const liveBlocks = groupFeedBlocks(feed);
   const size = feedSize(feed);
   const textLength = feedTextLength(feed);
@@ -156,9 +153,8 @@ export function MessageList({
   // (на проводе в это время идёт heartbeat), и замолчать может как лента
   // целиком, так и её хвостовой текст: строка есть, но в неё уже не пишут.
   // Живость вызова лежит в модели (`status: "running"`), живость хвоста —
-  // в факте прихода данных. Ревью — собственный живой элемент, рядом с ним
-  // пауза не нужна.
-  const showPause = !writingTail && !hasRunningCall(feed) && !isReviewing;
+  // в факте прихода данных.
+  const showPause = !writingTail && !hasRunningCall(feed);
   const lastBlock = liveBlocks.at(-1);
   // Пауза встаёт последней строкой ленты, когда лента заканчивается блоком
   // действий: тогда она висит на той же соединительной нити, что и шаги до неё.
@@ -173,15 +169,7 @@ export function MessageList({
   // и любое переполнение снаружи ленты уводит страницу от чата на каждом чанке.
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [
-    messages.length,
-    size,
-    textLength,
-    isStreaming,
-    isReviewing,
-    showPause,
-    endNotice,
-  ]);
+  }, [messages.length, size, textLength, isStreaming, showPause, endNotice]);
 
   return (
     <div
@@ -238,7 +226,6 @@ export function MessageList({
               {/* Строка-пауза вне ленты: до первого события её ещё не к чему
                   прицепить, после прозы ответа — нити тоже нет. */}
               {showPause && !pauseInFeed && <ActivityPauseRow />}
-              {isReviewing && <ReviewIndicator />}
               {/* Карточек артефактов в живом ходе нет: факт создания виден
                   строкой ленты («Сохраняю артефакт…» со статусом), а полная
                   карточка приезжает после завершения хода из истории

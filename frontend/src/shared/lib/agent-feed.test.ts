@@ -7,7 +7,6 @@ import {
   findFeedCall,
   fromMessageParts,
   groupFeedBlocks,
-  redactFeed,
   type AgentFeedItem,
   type AgentFeedState,
 } from "./agent-feed";
@@ -16,7 +15,7 @@ import {
 // накопление чанков, жизненный цикл вызова по call_id, вложенность по
 // parent_call_id, редакция и эквивалентность «live = история».
 
-const EMPTY: AgentFeedState = { feed: [], redacted: false };
+const EMPTY: AgentFeedState = { feed: [] };
 
 /** Прогон последовательности событий с фиксированной шкалой времени. */
 function run(
@@ -130,17 +129,30 @@ describe("agent-feed: жизненный цикл вызова", () => {
     });
   });
 
-  it("переводит строку в cancelled на срезе вызова guard'ом", () => {
+  it("помечает строку ошибкой и сохраняет текст причины отказа защиты", () => {
+    const reason =
+      "Вызов не выполнен политикой защиты данных: адрес не из корпуса. Измени запрос";
     const state = run([
       [
-        { type: "tool_call_started", call_id: "c1", tool: "get_section" },
+        { type: "tool_call_started", call_id: "c1", tool: "firecrawl_scrape" },
         1_000,
       ],
-      [{ type: "tool_call_cancelled", call_id: "c1" }, 1_500],
+      [
+        {
+          type: "tool_result",
+          call_id: "c1",
+          tool: "firecrawl_scrape",
+          status: "error",
+          content: reason,
+          truncated: false,
+        },
+        1_500,
+      ],
     ]);
 
     expect(call(state, "c1")).toMatchObject({
-      status: "cancelled",
+      status: "error",
+      result: reason,
       durationMs: 500,
     });
   });
@@ -211,7 +223,7 @@ describe("agent-feed: жизненный цикл вызова", () => {
     expect(before).toEqual(snapshot);
   });
 
-  it("игнорирует аргументы и отмену неизвестного вызова, не роняя ленту", () => {
+  it("игнорирует аргументы неизвестного вызова, не роняя ленту", () => {
     const state = run([
       {
         type: "tool_call_args",
@@ -219,7 +231,6 @@ describe("agent-feed: жизненный цикл вызова", () => {
         args: "{}",
         truncated: false,
       },
-      { type: "tool_call_cancelled", call_id: "ghost" },
     ]);
 
     expect(state.feed).toEqual([]);
@@ -345,8 +356,6 @@ describe("agent-feed: события вне ленты", () => {
   it.each<SSEEvent>([
     { type: "stream_started" },
     { type: "heartbeat" },
-    { type: "final_output_review_started" },
-    { type: "final_output_review_complete" },
     { type: "title_updated", title: "Производные" },
     {
       type: "artifact_created",
@@ -361,13 +370,12 @@ describe("agent-feed: события вне ленты", () => {
       artifact_type: "md",
       diff: { added: 3, removed: 1 },
     },
-    { type: "security_block" },
     { type: "cancelled" },
     { type: "error", detail: "модель упала" },
     { type: "done", message_id: "m1", trace_id: "t1" },
   ])("$type ленту не трогает", (event) => {
     // Служебные и терминальные события живут вне ленты: артефакты — своим
-    // списком в сторе, ревью — флагом, причина остановки — состоянием экрана.
+    // списком в сторе, причина остановки — состоянием экрана.
     const before = run([{ type: "text_chunk", content: "ответ" }]);
 
     const after = applyStreamEvent(before, event, 2_000);
@@ -408,48 +416,6 @@ describe("agent-feed: доменные agent_event", () => {
     ]);
 
     expect(state.feed).toEqual([]);
-  });
-});
-
-describe("agent-feed: редакция по security_block", () => {
-  it("заменяет ленту хода единственной заглушкой", () => {
-    const before = run([
-      { type: "reasoning_chunk", content: "секретные мысли" },
-      { type: "tool_call_started", call_id: "c1", tool: "firecrawl_search" },
-      { type: "text_chunk", content: "секретный ответ" },
-    ]);
-
-    expect(before.feed).toHaveLength(3);
-    const state = redactFeed("[Сообщение скрыто]");
-
-    expect(state.feed).toEqual([
-      { id: "text-0", type: "text", content: "[Сообщение скрыто]" },
-    ]);
-    expect(state.redacted).toBe(true);
-  });
-
-  it("после редакции лента не принимает дописывающих событий", () => {
-    const state = run(
-      [
-        { type: "text_chunk", content: " ещё" },
-        { type: "reasoning_chunk", content: "запоздалая мысль" },
-        { type: "tool_call_started", call_id: "c2", tool: "get_section" },
-        {
-          type: "tool_result",
-          call_id: "c2",
-          tool: "get_section",
-          status: "success",
-          content: "содержимое раздела",
-          truncated: false,
-        },
-        { type: "agent_event", kind: "compaction", payload: {} },
-      ],
-      redactFeed("[Сообщение скрыто]"),
-    );
-
-    expect(state.feed).toEqual([
-      { id: "text-0", type: "text", content: "[Сообщение скрыто]" },
-    ]);
   });
 });
 

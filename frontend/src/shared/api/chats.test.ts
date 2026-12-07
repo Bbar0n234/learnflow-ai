@@ -42,7 +42,6 @@ function chat(over: Partial<Chat> = {}): Chat {
     title: DEFAULT_CHAT_TITLE,
     created_at: "2026-07-01T10:00:00Z",
     updated_at: "2026-07-01T10:00:00Z",
-    security_blocked: false,
     ...over,
   };
 }
@@ -54,7 +53,6 @@ function recentChat(over: Partial<RecentChat> = {}): RecentChat {
     project_id: PROJECT_ID,
     project_name: "Проект",
     updated_at: "2026-07-01T10:00:00Z",
-    security_blocked: false,
     ...over,
   };
 }
@@ -63,7 +61,6 @@ function detail(over: Partial<ChatDetail> = {}): ChatDetail {
   return {
     thread_id: CHAT_ID,
     title: DEFAULT_CHAT_TITLE,
-    security_blocked: false,
     messages: [],
     ...over,
   };

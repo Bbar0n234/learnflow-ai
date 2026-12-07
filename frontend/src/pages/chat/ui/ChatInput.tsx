@@ -19,7 +19,6 @@ interface ChatInputProps {
   disabled?: boolean;
   isStreaming?: boolean;
   onCancel?: () => void;
-  placeholder?: string;
   // Controlled value pair — optional. Uncontrolled callers (default: existing
   // chat) keep the previous behaviour (internal state, cleared on send).
   // The draft composer (T2.6) passes these to keep the typed text on a
@@ -34,7 +33,6 @@ export function ChatInput({
   disabled,
   isStreaming,
   onCancel,
-  placeholder,
   value: controlledValue,
   onValueChange,
 }: ChatInputProps) {
@@ -164,7 +162,7 @@ export function ChatInput({
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={placeholder ?? "Сообщение..."}
+            placeholder="Сообщение..."
             disabled={isDisabled}
             className="min-h-10 resize-none border-0 shadow-none focus-visible:ring-0 dark:bg-transparent"
           />

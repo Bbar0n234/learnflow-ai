@@ -227,7 +227,6 @@ describe("грамматика подписи по статусу вызова",
     { status: "success" as const, label: "Обновил память проекта" },
     { status: "error" as const, label: "Обновлял память проекта" },
     { status: "pending" as const, label: "Обновлял память проекта" },
-    { status: "cancelled" as const, label: "Обновлял память проекта" },
   ])(
     "update_section при статусе $status читается «$label»",
     ({ status, label }) => {

@@ -14,18 +14,11 @@ import { useStreamStore } from "@/stores/stream-store";
 /**
  * Сторож тишины на проводе: соединение считается потерянным после трёх
  * пропущенных heartbeat подряд (streaming.md § Лимиты — сервер шлёт `heartbeat`
- * на каждые 5 с молчания в любой точке рана, включая исполнение инструмента и
- * ревью ответа). Это не лимит на длительность хода: пока heartbeat идёт,
+ * на каждые 5 с молчания в любой точке рана, включая исполнение инструмента).
+ * Это не лимит на длительность хода: пока heartbeat идёт,
  * сторож перезаводится и молчаливый час работы агента законен.
  */
 const SILENCE_TIMEOUT_MS = 15000;
-
-/**
- * Заглушка вместо содержимого хода, заблокированного защитой: тот же текст, что
- * `MessageItem` рисует у redacted-сообщения истории, — на экране пользователь
- * читает именно её, историческую (`shared/lib/agent-feed` → `redactFeed`).
- */
-const REDACTED_STUB = "[Сообщение скрыто в целях безопасности]";
 
 /**
  * Уступка макрозадаче между чтениями тела потока.
@@ -79,7 +72,6 @@ interface DoneInfo {
 interface UseAgentStreamOptions {
   onDone?: (info: DoneInfo) => void;
   onError?: (ownerChatId: string, detail: string) => void;
-  onSecurityBlock?: (ownerChatId: string) => void;
   onCancelled?: (ownerChatId: string) => void;
 }
 
@@ -106,8 +98,7 @@ export function useAgentStream(
 
   const send = useCallback(
     (content: string, attachments?: string[]) => {
-      const { startStream, applyEvent, redact, setReviewing, endStream } =
-        useStreamStore.getState();
+      const { startStream, applyEvent, endStream } = useStreamStore.getState();
 
       startStream(chatId);
       isCancellingRef.current = false;
@@ -251,7 +242,6 @@ export function useAgentStream(
                 case "text_chunk":
                 case "tool_call_started":
                 case "tool_call_args":
-                case "tool_call_cancelled":
                 case "tool_result":
                 case "agent_event":
                   // Нормализация контракта в ленту — знание модели
@@ -278,12 +268,6 @@ export function useAgentStream(
                     queryKey: queryKeys.projects.artifacts(projectId),
                     exact: true,
                   });
-                  break;
-                case "final_output_review_started":
-                  setReviewing(chatId, true);
-                  break;
-                case "final_output_review_complete":
-                  setReviewing(chatId, false);
                   break;
                 case "title_updated": {
                   // Только точечный патч кэша — без invalidateQueries, чтобы не
@@ -381,36 +365,6 @@ export function useAgentStream(
                   });
                   // Отмена — не ошибка: error-баннера здесь нет.
                   optionsRef.current?.onCancelled?.(chatId);
-                  break;
-                }
-                case "security_block": {
-                  terminated = true;
-                  // Optimistic cache patch: disable input immediately, no wait for refetch.
-                  queryClient.setQueryData<ChatDetail | undefined>(
-                    queryKeys.projects.chat(projectId, chatId),
-                    (prev) =>
-                      prev ? { ...prev, security_blocked: true } : prev,
-                  );
-                  // Pull persisted user message + redacted placeholder from server.
-                  queryClient.invalidateQueries({
-                    queryKey: queryKeys.projects.chat(projectId, chatId),
-                  });
-                  queryClient.invalidateQueries({
-                    queryKey: queryKeys.chats.recent,
-                  });
-                  // Списки чатов не инвалидируются: на заблокированном вводе
-                  // генерация заголовка не запускается вовсе
-                  // (streaming.md § Уточнения → `title_updated`).
-                  //
-                  // Редакция терминальна: лента хода схлопывается в заглушку и
-                  // запирается, живой регион гаснет вместе со стримом. На экране
-                  // не остаётся ни строки рассуждений, ни строк вызовов
-                  // заблокированного хода, а саму заглушку показывает
-                  // отрефетченная история — одну и ту же и сразу, и после
-                  // перезагрузки. Транзиентного error-баннера нет: источник
-                  // правды — сохранённая заглушка и заблокированный ввод.
-                  redact(chatId, REDACTED_STUB);
-                  optionsRef.current?.onSecurityBlock?.(chatId);
                   break;
                 }
                 case "error":

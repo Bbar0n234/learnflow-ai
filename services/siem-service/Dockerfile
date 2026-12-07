@@ -24,14 +24,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=packages/testing/pyproject.toml,target=packages/testing/pyproject.toml \
     --mount=type=bind,source=services/siem-service/pyproject.toml,target=services/siem-service/pyproject.toml \
     --mount=type=bind,source=services/executor/pyproject.toml,target=services/executor/pyproject.toml \
-    --mount=type=bind,source=tools/security-scan/pyproject.toml,target=tools/security-scan/pyproject.toml \
+    --mount=type=bind,source=tools/sec-trials/pyproject.toml,target=tools/sec-trials/pyproject.toml \
     --mount=type=bind,source=tools/arch-checker/pyproject.toml,target=tools/arch-checker/pyproject.toml \
     uv sync --locked --no-dev --no-install-workspace --package siem-service
 
 # Copy project source
 COPY packages/ /app/packages/
 COPY services/ /app/services/
-COPY tools/security-scan/pyproject.toml /app/tools/security-scan/pyproject.toml
+COPY tools/sec-trials/pyproject.toml /app/tools/sec-trials/pyproject.toml
 COPY tools/arch-checker/pyproject.toml /app/tools/arch-checker/pyproject.toml
 COPY pyproject.toml uv.lock /app/
 # uv requires every workspace member declared in the root pyproject to exist

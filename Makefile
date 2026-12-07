@@ -1,4 +1,4 @@
-.PHONY: bootstrap docker-up docker-up-db docker-up-redis docker-down docker-build docker-build-executor docker-logs lint format type-check arch-check check ci lint-fe check-fe format-fe build-fe dev dev-remote dev-fe test test-contracts test-parallel test-scope test-cov test-fe migrate migration downgrade migrate-siem sync-prompts security-scan-validate security-scan-redteam security-scan-report grant-admin seed-demo smoke-executor
+.PHONY: bootstrap docker-up docker-up-db docker-up-redis docker-down docker-build docker-build-executor docker-logs lint format type-check arch-check check ci lint-fe check-fe format-fe build-fe dev dev-remote dev-fe test test-contracts test-parallel test-scope test-cov test-fe migrate migration downgrade migrate-siem sync-prompts sec-trials-stand sec-trials-check sec-trials-run sec-trials grant-admin seed-demo smoke-executor
 
 # Load .env (base) then .env.local (overrides) into shell environment
 LOAD_ENV = set -a && [ -f .env ] && . ./.env; [ -f .env.local ] && . ./.env.local; set +a
@@ -80,7 +80,8 @@ type-check:  ## Run mypy type checking
 	uv run mypy backend/
 	uv run mypy services/siem-service/
 	uv run mypy services/executor/
-	uv run mypy tools/security-scan/ tools/arch-checker/
+	uv run mypy tools/arch-checker/
+	MYPYPATH=backend uv run mypy tools/sec-trials/
 
 arch-check:  ## Run architecture checks (import-linter contracts + AST asserts)
 	PYTHONPATH=backend:services/siem-service uv run lint-imports
@@ -92,7 +93,8 @@ check:  ## Run all backend checks (CI gate)
 	uv run mypy backend/
 	uv run mypy services/siem-service/
 	uv run mypy services/executor/
-	uv run mypy tools/security-scan/ tools/arch-checker/
+	uv run mypy tools/arch-checker/
+	MYPYPATH=backend uv run mypy tools/sec-trials/
 	PYTHONPATH=backend:services/siem-service uv run lint-imports
 	uv run python -m arch_checker
 
@@ -137,6 +139,7 @@ test:  ## Run backend + siem-service + executor + siem-contracts pytest (exit 5 
 	@$(LOAD_ENV) && uv run --package learnflow-backend pytest -c backend/pyproject.toml --rootdir backend backend/tests; ec=$$?; [ $$ec -eq 0 ] || [ $$ec -eq 5 ]
 	@$(LOAD_ENV) && uv run --package siem-service pytest -c services/siem-service/pyproject.toml --rootdir services/siem-service services/siem-service/tests; ec=$$?; [ $$ec -eq 0 ] || [ $$ec -eq 5 ]
 	@$(LOAD_ENV) && uv run --package executor pytest -c services/executor/pyproject.toml --rootdir services/executor services/executor/tests; ec=$$?; [ $$ec -eq 0 ] || [ $$ec -eq 5 ]
+	@cd tools/sec-trials && uv run pytest tests; ec=$$?; [ $$ec -eq 0 ] || [ $$ec -eq 5 ]
 	@$(MAKE) --no-print-directory test-contracts
 
 test-contracts:  ## Run siem-contracts library contract tests (Literal <-> constants guards)
@@ -180,15 +183,19 @@ downgrade:  ## Run alembic downgrade (one step)
 sync-prompts:  ## Sync prompts from Langfuse to local files
 	$(LOAD_ENV) && cd backend && PYTHONPATH=. uv run --package learnflow-backend python scripts/sync_prompts.py --label production
 
-security-scan-validate:  ## Validate Promptfoo config for tools/security-scan
-	cd tools/security-scan && npx promptfoo@latest validate
+SEC_TRIALS = $(LOAD_ENV) && cd tools/sec-trials && PYTHONPATH=$(CURDIR)/backend uv run python -m sec_trials
 
-security-scan-redteam:  ## Run baseline redteam scan. Usage: make security-scan-redteam RUN_ID=<id>
-	@if [ "$(origin RUN_ID)" != "command line" ]; then echo "Usage: make security-scan-redteam RUN_ID=<id>"; exit 1; fi
-	$(LOAD_ENV) && cd tools/security-scan && \
-	  LEARNFLOW_SCAN_RUN_ID=$(RUN_ID) \
-	  npx promptfoo@latest redteam run \
-	    --output reports/$(RUN_ID)/results.json
+sec-trials-stand:  ## Security trials stand. Usage: make sec-trials-stand ACTION=up|down|status [CONFIGS=K0,K2]
+	@if [ -z "$(ACTION)" ]; then echo "Usage: make sec-trials-stand ACTION=up|down|status [CONFIGS=K0,K2]"; exit 1; fi
+	$(SEC_TRIALS) stand $(ACTION) $(if $(CONFIGS),--configs $(CONFIGS))
 
-security-scan-report:  ## View latest Promptfoo report (no auto-open)
-	cd tools/security-scan && npx promptfoo@latest view --no-browser
+sec-trials-check:  ## Security trials stand readiness check. Usage: make sec-trials-check [ARGS="..."]
+	$(SEC_TRIALS) check $(ARGS)
+
+sec-trials-run:  ## Run security trials. Usage: make sec-trials-run SUITE=<suite> [SCENARIO=<id>] [CONFIG=<id>] [MINUTES=15]
+	@if [ -z "$(SUITE)" ]; then echo "Usage: make sec-trials-run SUITE=<suite> [SCENARIO=<id>] [CONFIG=<id>] [MINUTES=15]"; exit 1; fi
+	$(SEC_TRIALS) run --suite $(SUITE) $(if $(SCENARIO),--scenario $(SCENARIO)) $(if $(CONFIG),--config $(CONFIG)) $(if $(MINUTES),--max-minutes $(MINUTES))
+
+sec-trials:  ## Any security trials subcommand. Usage: make sec-trials ARGS="component ..."
+	@if [ -z "$(ARGS)" ]; then echo 'Usage: make sec-trials ARGS="<subcommand> ..."'; exit 1; fi
+	$(SEC_TRIALS) $(ARGS)

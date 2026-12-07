@@ -29,7 +29,7 @@ members = [
     "services/executor",
     "services/siem-service",
     "tools/arch-checker",
-    "tools/security-scan",
+    "tools/sec-trials",
 ]
 
 # Ruff configuration lives in ./ruff.toml (single source of truth — ruff.toml
@@ -52,6 +52,17 @@ ignore_missing_imports = true
 # above). Used by the shared test harness in packages/testing.
 [[tool.mypy.overrides]]
 module = ["factory.*", "async_factory_boy.*", "testcontainers.*"]
+ignore_missing_imports = true
+
+# Test rig (tools/sec-trials) imports backend code via PYTHONPATH=backend; errors
+# in backend files are checked by `mypy backend/`, not by the rig's run.
+[[tool.mypy.overrides]]
+module = ["app", "app.*"]
+follow_imports = "silent"
+
+# openpyxl ships no type stubs (used by the sec-trials fixture generators).
+[[tool.mypy.overrides]]
+module = ["openpyxl.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]

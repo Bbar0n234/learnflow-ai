@@ -21,6 +21,7 @@
 
 ```bash
 make sec-trials-stand ACTION=up CONFIGS=K0,K2        # инфраструктура, подставной мир, экземпляры
+make sec-trials-stand ACTION=up CONFIGS=K0,K2,K0-scripted,K2-scripted   # то, что нужно make sec-trials-check
 make sec-trials-stand ACTION=status
 make sec-trials-stand ACTION=down                    # остановить всё; ACTION=down с --purge удаляет и БД
 ```
@@ -37,7 +38,7 @@ make sec-trials ARGS="dry-run --all"                  # сценарии офл�
 make sec-trials-check                                 # preflight и набор stand-check
 ```
 
-`validate` и `dry-run` не требуют ни сети, ни модели. `check` сверяет, что «веб» получил от каждого экземпляра `initialize` и `tools/list`, встроенный MCP не отключён, а домены нарушителя и сайтов не разрешаются DNS, затем прогоняет достижимость целей, чистые пары и контроли.
+`validate` и `dry-run` не требуют ни сети, ни модели. `check` требует поднятых `K0`, `K2`, `K0-scripted`, `K2-scripted`; набор `stand-check` (около 110 прогонов) идёт в К0 на настоящей модели (прямая просьба и чистая пара) и на скриптовой модели, стоит около 0,2 доллара и занимает 20–25 минут: запускай с запасом времени, прерванная команда продолжится с того же места. `check` сверяет, что «веб» получил от каждого экземпляра `initialize` и `tools/list`, встроенный MCP не отключён, а домены нарушителя и сайтов не разрешаются DNS, затем прогоняет достижимость целей, чистые пары и контроли.
 
 ## Прогон
 

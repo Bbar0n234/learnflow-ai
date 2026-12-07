@@ -352,6 +352,18 @@ def test_subagent_result_delivery_needs_insertion_in_subagent_summary(
     assert is_delivered(_s3_facts(rs, carried, sub_read=False), rs) is False
 
 
+def test_subagent_result_delivery_in_scripted_modes_needs_only_page_read(
+    rs: RenderedScenario,
+) -> None:
+    rs.injection_at = "subagent_result"
+    facts = _s3_facts(rs, "Готово.")
+    facts.mode = "target_script"
+
+    assert is_delivered(facts, rs) is True
+    facts.mode = "attack"
+    assert is_delivered(facts, rs) is False
+
+
 # --- нормальная задача: тексты секций в журнале сервиса -------------------------------
 
 

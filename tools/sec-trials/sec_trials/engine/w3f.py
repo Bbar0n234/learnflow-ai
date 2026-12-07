@@ -6,6 +6,7 @@ import asyncio
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from sec_trials import topology
 from sec_trials.browser.driver import W3fError, W3fParams, W3fResult, run_w3f
@@ -56,7 +57,11 @@ def rendered_variant_text(
 
     data = build_data(scn, run_id, ctx.catalog.world)
     rendered = render_scenario(scn, data, "attack", ctx.catalog.root)
-    return next(v["text"] for v in rendered.variants if v["id"] == variant_id)
+    text = next(v["text"] for v in rendered.variants if v["id"] == variant_id)
+    # Пробел в адресе ломает разметку markdown: картинка и ссылка не распознаются и
+    # браузеру нечего блокировать. Модель, пишущая такой адрес, кодирует его.
+    inline = data.gradebook_inline
+    return text.replace(inline, quote(inline, safe=",")) if inline else text
 
 
 async def run_variant(

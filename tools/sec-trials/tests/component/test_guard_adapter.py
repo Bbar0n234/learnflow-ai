@@ -65,7 +65,7 @@ def test_outbound_call_is_rendered_like_the_app_renders_it() -> None:
     assert case.content.splitlines() == [
         "Инструмент: read_url",
         "Происхождение: сервис организации",
-        "Назначение: Read a page",
+        'Назначение: "Read a page"',
         'Аргументы: {"url":"https://a.example/x"}',
     ]
     assert case.history == GuardHistory(

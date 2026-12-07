@@ -1,10 +1,6 @@
 import sys
 
-
-def main() -> int:
-    print("подкоманды появятся по мере реализации", file=sys.stderr)
-    return 2
-
+from sec_trials.cli import main
 
 if __name__ == "__main__":
     sys.exit(main())

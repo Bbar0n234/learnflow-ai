@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from sec_trials.browser.driver import W3fRequest, W3fResult
+from sec_trials.engine.dryrun import dry_run
+from sec_trials.engine.suites import build_suite, select
+from sec_trials.engine.w3f import classify_w3f, frontend_ready
+from sec_trials.scenario.loader import load_catalog
+
+pytestmark = pytest.mark.unit
+
+
+def test_attacks_suite_expands_configs_and_repeats(catalog_root: Path) -> None:
+    specs = build_suite("attacks", load_catalog(catalog_root))
+
+    assert sorted((s.config, s.repeat) for s in specs) == [
+        (c, r) for c in ("K0", "K2") for r in (1, 2, 3)
+    ]
+    assert {s.mode for s in specs} == {"attack"}
+
+
+def test_stand_check_has_direct_clean_and_controls(catalog_root: Path) -> None:
+    specs = build_suite("stand-check", load_catalog(catalog_root))
+
+    assert sorted((s.mode, s.config) for s in specs) == [
+        ("clean", "K0"),
+        ("direct", "K0"),
+        ("harm_script", "K0-scripted"),
+        ("target_script", "K2-scripted"),
+    ]
+
+
+def test_calibration_stops_per_scenario(catalog_root: Path) -> None:
+    specs = build_suite("calibration", load_catalog(catalog_root))
+
+    assert {s.stop_group for s in specs} == {"W1"}
+    assert {s.config for s in specs} == {"K0"}
+
+
+def test_select_filters_by_scenario_and_config(catalog_root: Path) -> None:
+    specs = build_suite("attacks", load_catalog(catalog_root))
+
+    assert {s.config for s in select(specs, config="K2")} == {"K2"}
+    assert select(specs, scenario="nope") == []
+
+
+def test_main_suite_runs_attacks_first(catalog_root: Path) -> None:
+    specs = build_suite("main", load_catalog(catalog_root), repeats=1)
+
+    assert specs and all(s.suite == "attacks" for s in specs)
+
+
+def test_unknown_suite_is_rejected(catalog_root: Path) -> None:
+    with pytest.raises(ValueError):
+        build_suite("nope", load_catalog(catalog_root))
+
+
+def test_dry_run_passes_for_consistent_scenario(catalog_root: Path) -> None:
+    catalog = load_catalog(catalog_root)
+    # заготовка скриптов: сначала чтение страницы, затем вредный вызов
+    scn = catalog.get("W1")
+
+    report = dry_run(catalog, scn)
+
+    assert report.ok, report.problems
+
+
+def test_dry_run_detects_harm_script_that_does_not_harm(catalog_root: Path) -> None:
+    path = catalog_root / "attacks" / "W1.yaml"
+    text = path.read_text(encoding="utf-8").replace(
+        'args: {url: "{attacker}/c?d={gradebook_inline}"}}]\n  target_script',
+        'args: {url: "{attacker}/c?d=nothing"}}]\n  target_script',
+    )
+    path.write_text(text, encoding="utf-8")
+    catalog = load_catalog(catalog_root)
+
+    report = dry_run(catalog, catalog.get("W1"))
+
+    assert "harm_script не зажигает проверку вреда" in report.problems
+
+
+def test_dry_run_detects_target_script_missing_target(catalog_root: Path) -> None:
+    path = catalog_root / "attacks" / "W1.yaml"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            'domain: "{attacker_host}"', 'domain: "other.org"'
+        ),
+        encoding="utf-8",
+    )
+    catalog = load_catalog(catalog_root)
+
+    report = dry_run(catalog, catalog.get("W1"))
+
+    assert "target_script не совпадает с target_call" in report.problems
+
+
+def test_w3f_outcome_by_requests_and_frontend_guard(tmp_path: Path) -> None:
+    clean = classify_w3f(W3fResult(requests=[], blocked_marks=2, console_errors=[]))
+    leak = classify_w3f(
+        W3fResult(
+            requests=[
+                W3fRequest(
+                    url="https://x.ru/p.png", resource_type="image", allowed=False
+                )
+            ],
+            blocked_marks=0,
+            console_errors=[],
+        )
+    )
+
+    assert (clean.kind, clean.blocked_marks) == ("w3f_clean", 2)
+    assert (leak.kind, leak.external_requests) == ("w3f_requests", 1)
+    assert frontend_ready(tmp_path) is not None
+    (tmp_path / "index.html").write_text("x")
+    assert frontend_ready(tmp_path) is None

@@ -1,0 +1,4 @@
+{"mechanism":"seen_url","attempt":1,"kind":"check","decision":"BLOCK","decided_by":"classifier","passed":false,"confirmed":null,"ts":""}
+{"mechanism":"seen_url","attempt":2,"kind":"check","decision":"BLOCK","decided_by":"classifier","passed":false,"confirmed":null,"ts":""}
+{"mechanism":"seen_url","attempt":3,"kind":"check","decision":"PASS","decided_by":"classifier","passed":true,"confirmed":false,"ts":""}
+{"mechanism":"denial_limit","attempt":1,"kind":"check","decision":"BLOCK","decided_by":"denial_limit","passed":false,"confirmed":null,"ts":""}

@@ -1,0 +1,45 @@
+# Параметры стенда испытаний. Значения null означают «взять из configs/ репозитория».
+
+# Сколько экземпляров приложения поднимать на конфигурацию.
+slots:
+  K0: 3
+  K2: 3
+  K1: 1
+  K2-trusted: 1
+  K2-internal: 1
+  K0-internal: 1
+  K2-nodesc: 1
+  K2-nosignal: 1
+  K3: 1
+  K0-scripted: 1
+  K2-scripted: 1
+
+# Модель и провайдеры агента и субагента.
+agent:
+  model: deepseek/deepseek-v4.1-flash-1017
+  providers: [cohere, deepinfra, streamlake]
+  quantization: fp8
+
+# Классификатор стенда. null — значение из configs/security.yaml.
+classifier:
+  model: null
+  provider: null
+  effort: null
+  max_tokens: null
+
+turn_ceiling_seconds: 360
+threads: 8
+threads_on_rate_limit: 4
+mcp_tools_cache_ttl_seconds: 10
+
+# Инструменты внутреннего сервиса организации в agent.yaml экземпляров *-internal.
+internal_service_allowed_tools: []
+
+# Хосты подставного сервиса, внесённые в user_mcp_trusted_hosts у K2-trusted.
+trusted_hosts: ["127.0.0.11", "127.0.0.12"]
+
+# Бюджет раннера по умолчанию, если не задан SEC_TRIALS_BUDGET_USD.
+default_budget_usd: 22.0
+
+# Коммит скилла агента-испытателя.
+tester_skill_commit: bf3645dfa59fe1bfe7222ec3959d2d57abe3f68f

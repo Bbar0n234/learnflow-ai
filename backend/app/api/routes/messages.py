@@ -4,7 +4,7 @@ import json
 from collections.abc import AsyncIterator
 
 import structlog
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter
 from starlette.responses import StreamingResponse
 
 from app.api.deps import (
@@ -12,7 +12,6 @@ from app.api.deps import (
     CurrentUser,
     UserProject,
     UserThread,
-    require_unblocked_thread,
 )
 from app.api.schemas.messages import CancelResponse, MessageCreate
 from app.security_pipeline.context import bind_security_context
@@ -44,10 +43,7 @@ async def _event_generator(
         yield f"data: {error_payload}\n\n"
 
 
-@router.post(
-    "/projects/{project_id}/chats/{chat_id}/messages",
-    dependencies=[Depends(require_unblocked_thread)],
-)
+@router.post("/projects/{project_id}/chats/{chat_id}/messages")
 async def send_message(
     body: MessageCreate,
     project: UserProject,

@@ -41,12 +41,11 @@ from tests.chat.conftest import (
 pytestmark = pytest.mark.unit
 
 
-def _chat(*, title: str = DEFAULT_CHAT_TITLE, blocked: bool = False) -> ThreadView:
+def _chat(*, title: str = DEFAULT_CHAT_TITLE) -> ThreadView:
     return ThreadView(
         thread_id=uuid.uuid4(),
         project_id=uuid.uuid4(),
         title=title,
-        security_blocked=blocked,
     )
 
 
@@ -143,18 +142,11 @@ async def test_generate_title_skips_deleted_chat(
     assert sessions.sessions[0].commits == 0
 
 
-@pytest.mark.parametrize(
-    ("title", "blocked"),
-    [
-        (DEFAULT_CHAT_TITLE, True),
-        ("Переименовал сам", False),
-    ],
-    ids=["security_blocked", "title_no_longer_placeholder"],
-)
-async def test_generate_title_leaves_chat_untouched_when_guard_rejects(
-    build_title_generator: TitleGeneratorBuilder, title: str, blocked: bool
+async def test_generate_title_leaves_chat_untouched_when_title_is_not_placeholder(
+    build_title_generator: TitleGeneratorBuilder,
 ) -> None:
-    chat = _chat(title=title, blocked=blocked)
+    title = "Переименовал сам"
+    chat = _chat(title=title)
     sessions = FakeSessionFactory()
     sessions.add(chat)
     model = _model("Название от модели")
@@ -163,8 +155,8 @@ async def test_generate_title_leaves_chat_untouched_when_guard_rejects(
     task = generator.generate_title(chat.thread_id, "текст пользователя")
     assert task is not None
 
-    # Blocked chats and chats the user already renamed keep their title, and
-    # their text never reaches the title model (that call has no guard wrapper).
+    # A chat the user already renamed keeps its title, and its text never
+    # reaches the title model.
     assert await task is None
     assert chat.title == title
     assert model.recorded == []
@@ -174,8 +166,8 @@ async def test_generate_title_leaves_chat_untouched_when_guard_rejects(
 # --- the chat changes while the model call is in flight --------------------
 #
 # The model call is the long part of the task (up to LLM_TITLE_TIMEOUT_SECONDS),
-# and the chat is fully usable during it: the user can rename or delete it, and
-# the guard can block it on the final output. Whatever the task read before the
+# and the chat is fully usable during it: the user can rename or delete it.
+# Whatever the task read before the
 # call is stale by the time it writes, so the state that matters is the state at
 # write time — and only at write time, in the same statement that writes.
 #
@@ -186,42 +178,28 @@ async def test_generate_title_leaves_chat_untouched_when_guard_rejects(
 # red, and so does deciding from the snapshot instead — verified by mutation.
 
 
-def _block_chat(chat: ThreadView) -> None:
-    chat.security_blocked = True
-
-
 def _rename_chat(chat: ThreadView) -> None:
     chat.title = "Переименовал сам"
 
 
-@pytest.mark.parametrize(
-    ("mutate", "expected_title"),
-    [
-        (_block_chat, DEFAULT_CHAT_TITLE),
-        (_rename_chat, "Переименовал сам"),
-    ],
-    ids=["blocked_mid_call", "renamed_mid_call"],
-)
-async def test_generate_title_skips_write_when_the_chat_changes_mid_call(
+async def test_generate_title_skips_write_when_the_chat_is_renamed_mid_call(
     build_title_generator: TitleGeneratorBuilder,
-    mutate: Callable[[ThreadView], None],
-    expected_title: str,
 ) -> None:
     chat = _chat()
     sessions = FakeSessionFactory()
     sessions.add(chat)
-    model = _model("Название от модели", on_call=lambda: mutate(chat))
+    model = _model("Название от модели", on_call=lambda: _rename_chat(chat))
     generator = build_title_generator(model, sessions)
 
     task = generator.generate_title(chat.thread_id, "Объясни дискриминант")
     assert task is not None
 
     # The call did happen (the chat was writable when it started) — and the
-    # generated title is still thrown away, because a chat blocked mid-stream
-    # must never get an auto-title and the user's own rename outranks it.
+    # generated title is still thrown away, because the user's own rename
+    # outranks it.
     assert await task is None
     assert model.recorded != []
-    assert chat.title == expected_title
+    assert chat.title == "Переименовал сам"
     assert sessions.sessions[0].commits == 0
 
 

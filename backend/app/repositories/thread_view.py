@@ -81,10 +81,8 @@ class ThreadViewRepository:
 
         The precondition is part of the UPDATE, so the database evaluates it
         against the committed row *at write time* — a snapshot read
-        beforehand cannot: the facts that veto the write (``security_blocked``
-        set mid-stream by the request's own session, a rename by the user, the
-        row deleted) land during the title LLM call, and the mid-stream block
-        is flushed in a transaction that commits only after the request ends.
+        beforehand cannot: the facts that veto the write (a rename by the
+        user, the row deleted) land during the title LLM call.
 
         ``synchronize_session=False`` — the caller writes and walks away, so
         the stale copy of the row in its identity map is never read again.
@@ -93,7 +91,6 @@ class ThreadViewRepository:
             update(ThreadView)
             .where(
                 ThreadView.thread_id == thread_id,
-                ThreadView.security_blocked.is_(False),
                 ThreadView.title == placeholder,
             )
             .values(title=title)
@@ -117,18 +114,3 @@ class ThreadViewRepository:
     async def delete(self, thread_view: ThreadView) -> None:
         await self._session.delete(thread_view)
         await self._session.flush()
-
-    async def mark_security_blocked(self, thread_id: uuid.UUID) -> None:
-        await self._session.execute(
-            update(ThreadView)
-            .where(ThreadView.thread_id == thread_id)
-            .values(security_blocked=True)
-        )
-        await self._session.flush()
-
-    async def is_security_blocked(self, thread_id: uuid.UUID) -> bool:
-        result = await self._session.execute(
-            select(ThreadView.security_blocked).where(ThreadView.thread_id == thread_id)
-        )
-        row = result.first()
-        return bool(row[0]) if row is not None else False

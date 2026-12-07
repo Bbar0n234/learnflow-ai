@@ -4,16 +4,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Protocol
 
-import structlog
-
-from app.agent.security.guard import SecurityGuard
-from app.agent.security.types import Checkpoint, Verdict
-from app.services.exceptions import NotFoundError, SecurityPolicyViolationError
+from app.services.exceptions import NotFoundError
 
 if TYPE_CHECKING:
     from langgraph.store.base import BaseStore, Item
-
-logger = structlog.get_logger()
 
 # Upper bound for the full listing: business limit is <= 20 skills x <= 20
 # documents/skill (design-brief § Лимиты); headroom above the theoretical max
@@ -79,11 +73,9 @@ class LangGraphSkillContextService:
     def __init__(
         self,
         store: BaseStore,
-        guard: SecurityGuard | None,
         skill_names: frozenset[str],
     ) -> None:
         self._store = store
-        self._guard = guard
         self._skill_names = skill_names
 
     def _ns(self, user_id: str, skill_name: str) -> tuple[str, ...]:
@@ -141,45 +133,6 @@ class LangGraphSkillContextService:
             raise NotFoundError(
                 f"Skill context '{key}' not found for skill '{skill_name}'"
             )
-
-        if self._guard is not None:
-            result = await self._guard.check(
-                f"{description}\n\n{content}",
-                Checkpoint.SKILL_CONTEXT_WRITE,
-                trace_ctx={
-                    "top_level": True,
-                    "user_id": user_id,
-                    "skill_name": skill_name,
-                    "key": key,
-                    "scope": "skill_context",
-                },
-            )
-            if result.verdict == Verdict.INJECTION:
-                logger.warning(
-                    "skill context write injection blocked",
-                    security_event=True,
-                    checkpoint=Checkpoint.SKILL_CONTEXT_WRITE.value,
-                    verdict=Verdict.INJECTION.value,
-                    identifiers={
-                        "user_id": user_id,
-                        "skill_name": skill_name,
-                        "key": key,
-                    },
-                    metadata={
-                        "detection_layer": (
-                            result.detection_layer.value
-                            if result.detection_layer
-                            else None
-                        )
-                    },
-                )
-                raise SecurityPolicyViolationError(
-                    reason=(
-                        result.detection_layer.value
-                        if result.detection_layer
-                        else "skill_context_write"
-                    )
-                )
 
         await self._store.aput(
             ns, key, {"description": description, "content": content}

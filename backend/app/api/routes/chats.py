@@ -145,7 +145,6 @@ async def get_chat(
     return ChatDetailResponse(
         thread_id=chat_detail.thread_view.thread_id,
         title=chat_detail.thread_view.title,
-        security_blocked=chat_detail.thread_view.security_blocked,
         messages=[
             MessageOut(
                 id=m.id,
@@ -181,7 +180,6 @@ async def list_recent_chats(
                 project_id=tv.project_id,
                 project_name=tv.project.name,
                 updated_at=tv.updated_at,
-                security_blocked=tv.security_blocked,
             )
             for tv in thread_views
         ],

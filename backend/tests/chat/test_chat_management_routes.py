@@ -111,26 +111,6 @@ async def test_rename_chat_rejects_invalid_title_with_422(
     assert await _stored_title(db_session, thread.thread_id) == DEFAULT_CHAT_TITLE
 
 
-async def test_rename_chat_is_allowed_on_a_security_blocked_chat(
-    client: AsyncClient,
-    current_user: User,
-    thread_factory: type[ThreadViewFactory],
-    wired_runner: FakeAgentRunner,
-) -> None:
-    project = await ProjectFactory.create(user=current_user)
-    thread = await thread_factory.create(project=project, security_blocked=True)
-
-    response = await client.put(
-        f"/api/projects/{project.id}/chats/{thread.thread_id}",
-        json={"title": "Инцидент"},
-    )
-
-    # Blocking stops the conversation, not the ownership of the chat: renaming
-    # a blocked chat stays available (design-brief § Заблокированные чаты).
-    assert response.status_code == 200
-    assert response.json()["title"] == "Инцидент"
-
-
 async def test_rename_chat_of_another_user_returns_404(
     client: AsyncClient,
     db_session: AsyncSession,
@@ -230,24 +210,6 @@ async def test_delete_chat_twice_returns_204_both_times(
     # DELETE is idempotent (api.md): deleting an already-deleted chat is a
     # success, not a 404 — this is why ownership is resolved by hand here.
     assert (first.status_code, second.status_code) == (204, 204)
-
-
-async def test_delete_chat_is_allowed_on_a_security_blocked_chat(
-    client: AsyncClient,
-    current_user: User,
-    db_session: AsyncSession,
-    thread_factory: type[ThreadViewFactory],
-    wired_runner: FakeAgentRunner,
-) -> None:
-    project = await ProjectFactory.create(user=current_user)
-    thread = await thread_factory.create(project=project, security_blocked=True)
-
-    response = await client.delete(
-        f"/api/projects/{project.id}/chats/{thread.thread_id}"
-    )
-
-    assert response.status_code == 204
-    assert not await _thread_exists(db_session, thread.thread_id)
 
 
 async def test_delete_chat_of_another_user_returns_404_and_keeps_it(

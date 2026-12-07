@@ -89,7 +89,7 @@ def configured_app(app: FastAPI, agent_config: AgentConfig) -> FastAPI:
     """Root ``app`` with ``state`` populated for the personalization routes.
 
     Tests may further override individual ``app.state`` slots before issuing a
-    request (e.g. set ``security_guard`` to a ``StubGuard(INJECTION)``).
+    request (e.g. ``agent_config``).
     """
     resolver = ModelConfigResolver(
         prompt_provider=cast(PromptProvider, StubPromptProvider(None)),

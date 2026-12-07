@@ -443,11 +443,11 @@ class FakeTitleModel(GenericFakeChatModel):
 
     Recording the messages is what lets a test assert *what reached the model*:
     the user text must arrive wrapped as data (prompt-injection framing), and on
-    the guard paths (deleted / blocked / already-renamed chat) nothing must reach
+    the guard paths (deleted / already-renamed chat) nothing must reach
     it at all. ``failure`` models an outage or timeout of the title model.
 
     ``on_call`` fires while the call is "in flight" — the window in which the
-    chat can be deleted, blocked or renamed by someone else. It is the seam for
+    chat can be deleted or renamed by someone else. It is the seam for
     the mid-call race the conditional title write exists for. ``gate`` holds the
     call open instead of just interleaving with it.
 
@@ -490,7 +490,7 @@ class FakeTitleModel(GenericFakeChatModel):
 
 # Columns the fake session copies from the store into a session snapshot;
 # ``thread_id`` is the key and is set when the snapshot is built.
-_THREAD_VIEW_STATE = ("project_id", "title", "security_blocked")
+_THREAD_VIEW_STATE = ("project_id", "title")
 
 
 def _copy_thread_view_state(source: ThreadView, target: ThreadView) -> None:
@@ -500,7 +500,7 @@ def _copy_thread_view_state(source: ThreadView, target: ThreadView) -> None:
 
 # How the fake evaluates a WHERE criterion. ``eq``/``ne`` come from Python's
 # ``==``/``!=`` on a column, ``is_``/``is_not`` from ``Column.is_(...)`` — the
-# form ``ThreadView.security_blocked.is_(False)`` compiles to. Anything else is
+# form ``Column.is_(None)`` compiles to. Anything else is
 # a comparison the fake would have to guess at, so it raises instead (see
 # ``_criterion_holds``): a predicate the fake silently mis-evaluates is worse
 # than one it refuses to run.
@@ -585,8 +585,7 @@ class FakeAsyncSession:
     * ``threads`` is *the database*: committed state, shared by every session
       the factory hands out. ``get`` returns a per-session **snapshot** taken
       once and never re-read, which is what a session's row really is — an
-      in-flight change made elsewhere (worse: made and not yet committed, as a
-      mid-stream ``security_blocked`` is) is invisible in it. So a title write
+      in-flight change made elsewhere (a rename, a delete) is invisible in it. So a title write
       decided from the snapshot cannot pass the mid-call tests; only one
       decided at write time can.
     * ``execute`` genuinely *interprets* the conditional UPDATE — it evaluates

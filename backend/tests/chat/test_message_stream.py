@@ -33,13 +33,11 @@ pytestmark = pytest.mark.integration
 
 
 async def _make_thread(
-    db_session: AsyncSession, user: User, *, blocked: bool = False
+    db_session: AsyncSession, user: User
 ) -> tuple[Project, ThreadView]:
     project = await ProjectFactory.create(user=user)
     repo = ThreadViewRepository(db_session)
     thread = await repo.create(project_id=project.id, title="Chat")
-    if blocked:
-        await repo.mark_security_blocked(thread.thread_id)
     return project, thread
 
 
@@ -325,20 +323,6 @@ async def test_stream_accepts_the_largest_attachment_batch_still_allowed(
         await collect_sse(response)
 
     assert wired_runner.stream_calls[0].attachments == attachments
-
-
-async def test_send_message_to_blocked_thread_returns_403(
-    client: AsyncClient,
-    current_user: User,
-    db_session: AsyncSession,
-    wired_runner: FakeAgentRunner,
-) -> None:
-    project, thread = await _make_thread(db_session, current_user, blocked=True)
-
-    url = f"/api/projects/{project.id}/chats/{thread.thread_id}/messages"
-    response = await client.post(url, json={"content": "hi"})
-
-    assert response.status_code == 403
 
 
 async def test_send_message_across_users_returns_404(

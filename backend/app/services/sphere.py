@@ -6,16 +6,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
-import structlog
-
-from app.agent.security.guard import SecurityGuard
-from app.agent.security.types import Checkpoint, Verdict
-from app.services.exceptions import SecurityPolicyViolationError
-
 if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
-
-logger = structlog.get_logger()
 
 
 @dataclass(frozen=True)
@@ -87,10 +79,8 @@ class LangGraphSphereService:
     def __init__(
         self,
         store: BaseStore,
-        guard: SecurityGuard | None = None,
     ) -> None:
         self._store = store
-        self._guard = guard
 
     def _namespace(self, project_id: uuid.UUID) -> tuple[str, ...]:
         return ("project", str(project_id), "sphere")
@@ -103,39 +93,6 @@ class LangGraphSphereService:
         return SphereData(project_id=project_id, content=content, updated_at=updated_at)
 
     async def update(self, *, project_id: uuid.UUID, content: str) -> SphereData:
-        if self._guard is not None:
-            result = await self._guard.check(
-                content,
-                Checkpoint.KS_WRITE_REST,
-                trace_ctx={
-                    "top_level": True,
-                    "project_id": str(project_id),
-                    "scope": "ks",
-                },
-            )
-            if result.verdict == Verdict.INJECTION:
-                logger.warning(
-                    "ks write injection blocked",
-                    security_event=True,
-                    checkpoint=Checkpoint.KS_WRITE_REST.value,
-                    verdict=Verdict.INJECTION.value,
-                    identifiers={"project_id": str(project_id)},
-                    metadata={
-                        "detection_layer": (
-                            result.detection_layer.value
-                            if result.detection_layer
-                            else None
-                        )
-                    },
-                )
-                raise SecurityPolicyViolationError(
-                    reason=(
-                        result.detection_layer.value
-                        if result.detection_layer
-                        else "ks_write_rest"
-                    )
-                )
-
         ns = self._namespace(project_id)
 
         # Parse incoming markdown into sections

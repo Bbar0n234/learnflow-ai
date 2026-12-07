@@ -1,7 +1,7 @@
 """ThreadViewRepository — integration against real Postgres (transactional rollback).
 
 Covers per-project queries, the user-scoped JOIN (``list_recent`` /
-``count_by_user``), the security-blocked flag, and ``touch``. Ordering tests set
+``count_by_user``), and ``touch``. Ordering tests set
 ``updated_at`` explicitly (the column default is the transaction timestamp).
 """
 
@@ -36,7 +36,6 @@ async def test_create_persists_and_get_by_id_reads_back(
     assert fetched is not None
     assert fetched.title == "My chat"
     assert fetched.project_id == project.id
-    assert fetched.security_blocked is False
 
 
 async def test_get_by_id_missing_returns_none(db_session: AsyncSession) -> None:
@@ -172,27 +171,6 @@ async def test_touch_advances_updated_at(db_session: AsyncSession) -> None:
     await repo.touch(thread)
 
     assert thread.updated_at > _BASE
-
-
-async def test_mark_and_read_security_blocked_flag(
-    db_session: AsyncSession,
-) -> None:
-    thread = await ThreadViewFactory.create()
-    repo = ThreadViewRepository(db_session)
-
-    assert await repo.is_security_blocked(thread.thread_id) is False
-
-    await repo.mark_security_blocked(thread.thread_id)
-
-    assert await repo.is_security_blocked(thread.thread_id) is True
-
-
-async def test_is_security_blocked_missing_thread_returns_false(
-    db_session: AsyncSession,
-) -> None:
-    repo = ThreadViewRepository(db_session)
-
-    assert await repo.is_security_blocked(uuid.uuid4()) is False
 
 
 async def test_delete_removes_row(db_session: AsyncSession) -> None:

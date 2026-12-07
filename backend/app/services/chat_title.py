@@ -31,26 +31,10 @@ from app.agent.prompt_builder import wrap_user_message
 from app.config import Settings
 from app.infra.llm import create_title_llm
 from app.infra.prompt_provider import PromptProvider
-from app.models.thread_view import ThreadView
 from app.repositories.thread_view import ThreadViewRepository
 from app.services.constants import DEFAULT_CHAT_TITLE, MAX_TITLE_LENGTH
 
 logger = structlog.get_logger()
-
-
-def _title_write_blocked(thread_view: ThreadView) -> bool:
-    """Whether this chat already cannot take an auto-title — cheap early exit.
-
-    A blocked chat never gets an auto-title, and a chat whose title is no
-    longer the placeholder was either renamed by the user or already titled —
-    both cases mean a generated title would be stale and must not overwrite it.
-
-    This is a *snapshot* read taken before the LLM call, so it only saves the
-    call; it decides nothing. The decision is the conditional UPDATE at write
-    time (``ThreadViewRepository.apply_generated_title``), which restates the
-    same predicate in SQL.
-    """
-    return thread_view.security_blocked or thread_view.title != DEFAULT_CHAT_TITLE
 
 
 def _postprocess_title(raw: str) -> str:
@@ -136,8 +120,10 @@ class ChatTitleGenerator:
                 repo = ThreadViewRepository(session)
                 thread_view = await repo.get_by_id(thread_id)
                 # Early exit — cheap: don't spend an LLM call on a chat that
-                # already cannot take a generated title.
-                if thread_view is None or _title_write_blocked(thread_view):
+                # was deleted or whose title is no longer the placeholder
+                # (renamed by the user or already titled). A snapshot read
+                # decides nothing; the decision is the conditional UPDATE below.
+                if thread_view is None or thread_view.title != DEFAULT_CHAT_TITLE:
                     return None
 
                 title = await self._invoke_llm(content)
@@ -149,15 +135,12 @@ class ChatTitleGenerator:
                     return None
 
                 # Decisive guard (design-brief § Auto-title модуль: the task
-                # must not write a title into a chat that was deleted, blocked
-                # or renamed). The LLM call above is that window, so the state
-                # read before it is stale by now — and re-reading here would
-                # not help either: a mid-stream ``security_blocked`` is flushed
-                # in the *request's* session and stays uncommitted (invisible
-                # under READ COMMITTED) until the request ends. So the write is
-                # conditional in SQL: the database checks the predicate against
-                # the committed row at the moment it writes, and a no-match
-                # (deleted / blocked / renamed) simply writes nothing.
+                # must not write a title into a chat that was deleted or
+                # renamed). The LLM call above is that window, so the state
+                # read before it is stale by now. The write is conditional in
+                # SQL: the database checks the predicate against the committed
+                # row at the moment it writes, and a no-match (deleted /
+                # renamed) simply writes nothing.
                 written = await repo.apply_generated_title(
                     thread_id, title=title, placeholder=DEFAULT_CHAT_TITLE
                 )

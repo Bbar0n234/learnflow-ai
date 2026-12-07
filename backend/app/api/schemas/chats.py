@@ -21,7 +21,6 @@ class ChatResponse(BaseModel):
     title: str
     created_at: datetime
     updated_at: datetime
-    security_blocked: bool = False
 
 
 class ChatListResponse(Page[ChatResponse]):
@@ -34,7 +33,6 @@ class ChatRecentItem(BaseModel):
     project_id: uuid.UUID
     project_name: str
     updated_at: datetime
-    security_blocked: bool = False
 
 
 class ChatRecentResponse(Page[ChatRecentItem]):
@@ -126,5 +124,4 @@ class MessageOut(BaseModel):
 class ChatDetailResponse(BaseModel):
     thread_id: uuid.UUID
     title: str
-    security_blocked: bool = False
     messages: list[MessageOut]

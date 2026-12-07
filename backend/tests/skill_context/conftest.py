@@ -1,13 +1,11 @@
 """Local fixtures for the skill-context REST scope.
 
 The frozen backend ``app`` fixture builds a real ``create_app()`` but never runs
-lifespan, so ``app.state`` is empty. The skill-context routes read three
-collaborators off ``app.state``: the LangGraph ``store``, an optional
-``security_guard``, and ``skill_names`` (the startup snapshot of the skill
-library used for the ``in_library`` badge). Here we populate that state with an
+lifespan, so ``app.state`` is empty. The skill-context routes read two
+collaborators off ``app.state``: the LangGraph ``store`` and ``skill_names`` (the
+startup snapshot of the skill library used for the ``in_library`` badge). Here we populate that state with an
 in-memory store and a chosen library set, and expose an ``api_client`` bound to
-the enriched app. Tests may override individual slots (e.g. set
-``security_guard`` to ``StubGuard(INJECTION)``) before issuing a request.
+the enriched app. Tests may override individual slots before issuing a request.
 
 Nothing here touches the frozen harness; ``configured_app`` *depends on* the root
 ``app`` fixture and mutates its ``state`` in place.
@@ -32,7 +30,6 @@ SKILL_LIBRARY = frozenset({"tech-article-writing", "meeting-summarizer"})
 def configured_app(app: FastAPI) -> FastAPI:
     """Root ``app`` with ``state`` populated for the skill-context routes."""
     app.state.store = InMemoryStore()
-    app.state.security_guard = None
     app.state.skill_names = SKILL_LIBRARY
     return app
 

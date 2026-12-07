@@ -11,11 +11,7 @@ staying off the agent's Postgres-backed store.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import cast
-
 import pytest
-from app.agent.security.guard import SecurityGuard
 from app.api.deps import get_sphere_service
 from app.services.sphere import LangGraphSphereService
 from fastapi import FastAPI
@@ -30,21 +26,12 @@ def sphere_store() -> BaseStore:
 
 
 @pytest.fixture
-def install_sphere_service(
-    app: FastAPI, sphere_store: BaseStore
-) -> Callable[..., BaseStore]:
+def install_sphere_service(app: FastAPI, sphere_store: BaseStore) -> BaseStore:
     """Override ``get_sphere_service`` with a store-backed real service.
 
-    Installed once with no guard by default; call the returned installer again to
-    re-install with a guard (e.g. ``StubGuard(Verdict.INJECTION)``) for the
-    security-policy path. Returns the shared store for direct inspection/seeding.
+    Returns the shared store for direct inspection/seeding.
     """
-
-    def _install(guard: object | None = None) -> BaseStore:
-        app.dependency_overrides[get_sphere_service] = lambda: LangGraphSphereService(
-            store=sphere_store, guard=cast("SecurityGuard | None", guard)
-        )
-        return sphere_store
-
-    _install()
-    return _install
+    app.dependency_overrides[get_sphere_service] = lambda: LangGraphSphereService(
+        store=sphere_store
+    )
+    return sphere_store

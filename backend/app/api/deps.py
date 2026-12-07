@@ -118,7 +118,6 @@ def get_chat_service(session: DBSession, request: Request) -> ChatService:
 def get_sphere_service(request: Request) -> SphereService:
     return LangGraphSphereService(
         store=request.app.state.store,
-        guard=getattr(request.app.state, "security_guard", None),
     )
 
 
@@ -189,15 +188,3 @@ def get_page_params(
 
 
 Pagination = Annotated[PageParams, Depends(get_page_params)]
-
-
-async def require_unblocked_thread(
-    chat_id: uuid.UUID,
-    session: DBSession,
-) -> None:
-    """Reject requests against threads that are security-blocked."""
-    repo = ThreadViewRepository(session)
-    if await repo.is_security_blocked(chat_id):
-        raise HTTPException(
-            status_code=403, detail="Чат заблокирован политикой безопасности"
-        )

@@ -17,7 +17,6 @@ router = APIRouter(tags=["skill-context"])
 def _get_skill_context_service(request: Request) -> LangGraphSkillContextService:
     return LangGraphSkillContextService(
         store=request.app.state.store,
-        guard=getattr(request.app.state, "security_guard", None),
         skill_names=request.app.state.skill_names,
     )
 

@@ -40,8 +40,6 @@ def test_verdict_to_level_covers_every_verdict() -> None:
     [
         (Checkpoint.TOOL_RESULT, Direction.INBOUND),
         (Checkpoint.MCP_METADATA, Direction.INBOUND),
-        (Checkpoint.CUSTOM_INSTRUCTIONS_WRITE, Direction.INBOUND),
-        (Checkpoint.KS_WRITE_REST, Direction.INBOUND),
         (Checkpoint.TOOL_CALL_ARG, Direction.OUTBOUND),
     ],
 )

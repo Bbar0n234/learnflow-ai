@@ -109,7 +109,8 @@ class MCPToolResolver:
         mcp_timeout: int = 30,
         cache_ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS,
         allow_private_urls: bool = False,
-        security_guard: MetadataGuard | None = None,
+        *,
+        security_guard: MetadataGuard,
     ) -> None:
         self._session_factory = session_factory
         self._encryption = encryption_service
@@ -229,10 +230,6 @@ class MCPToolResolver:
         decision is remembered: a degraded or deterministic outcome is not.
         """
         guard = self._guard
-        if guard is None:
-            if selected:
-                logger.warning("mcp tools withheld: no guard", tool_count=len(selected))
-            return []
 
         candidates: list[_Candidate] = []
         for server, tool in selected:

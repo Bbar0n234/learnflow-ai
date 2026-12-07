@@ -613,8 +613,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             agent_config=agent_config,
         )
 
-        # MCPToolResolver for user MCP servers. Its guard argument belongs in
-        # this call: ``security_guard=security_guard`` (built above).
+        # MCPToolResolver for user MCP servers.
         global_tool_names = {t.name for t in global_tools}
         tool_resolver = MCPToolResolver(
             session_factory=app.state.session_factory,
@@ -623,6 +622,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             mcp_timeout=settings.mcp_timeout_seconds,
             cache_ttl_seconds=settings.mcp_tools_cache_ttl_seconds,
             allow_private_urls=settings.mcp_allow_private_urls,
+            security_guard=security_guard,
         )
         if settings.mcp_allow_private_urls:
             logger.warning("mcp private urls allowed", setting="MCP_ALLOW_PRIVATE_URLS")

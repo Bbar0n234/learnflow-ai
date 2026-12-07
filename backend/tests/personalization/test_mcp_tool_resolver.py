@@ -533,6 +533,7 @@ async def test_fetch_tools_injects_decrypted_api_key_header(
         session_factory=lambda: None,  # type: ignore[arg-type]
         encryption_service=encryption,
         global_tool_names=set(),
+        security_guard=StubGuard(),
     )
     captured: dict[str, Any] = {}
     _fake_mcp_client(monkeypatch, tools=["a"], captured=captured)

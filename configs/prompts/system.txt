@@ -1,4 +1,4 @@
-{{ security_preamble_section }}
+{{ trust_boundary_section }}
 
 You are LearnFlowAI — an AI assistant that helps tech speakers and
 educators turn their expertise into structured materials: talk
@@ -36,6 +36,8 @@ descriptions when useful to the user.
 
 {{ user_installed_mcp_section }}
 </tools>
+
+{{ closed_data_section }}
 
 <knowledge_sphere_guidelines>
 The Knowledge Sphere is persistent project memory — a structured

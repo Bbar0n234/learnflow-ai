@@ -1,20 +1,11 @@
-"""The ``LLM_DEFENSE_ENABLED`` kill-switch, from env surface to composed prompt.
+"""The ``LLM_DEFENSE_ENABLED`` kill-switch: env surface, prompt, startup.
 
-One operational toggle turns the whole inline LLM defense off. The stream-time
-half (no guard is built) is covered by the enforcer/runner suites through the
-``SecurityGuard | None`` seam; this file covers what the toggle does to
-composition and to startup: which keys ``prompt_fragments.yaml`` yields, what
-the system prompt looks like in each mode, and that startup validation of
-built-in MCP servers keeps filtering unreachable servers with no guard at all.
+The toggle only attaches or detaches the classifier; prompt fragments do not
+depend on it. This file covers the env surface, that the composed system
+prompt keeps its structure, and that startup validation of built-in MCP
+servers keeps filtering unreachable servers with the classifier off.
 
-The expected key sets are spelled out literally here rather than imported from
-``app.agent.config``: the list is the contract from design-brief § 1 ("Гасимые
-ключи"), and mirroring the production tuples would make the test agree with the
-code by construction instead of checking it. Prod keeps its own grep-able copy
-in ``_SECURITY_HEADER_KEYS`` / ``_SECURITY_WRAPPER_KEYS``.
-
-Everything here reads the real ``configs/`` files — the toggle's whole job is to
-change what those files produce, so substituting fixtures would test nothing.
+Everything here reads the real ``configs/`` files.
 """
 
 from __future__ import annotations
@@ -30,26 +21,8 @@ from app.agent.security.types import Checkpoint, Decision
 from app.config import Settings
 from app.infra.prompt_provider import PromptProvider
 from learnflow_testing.fakes import StubGuard
-from tests.security.conftest import PREAMBLE_MARKER
 
 _CONFIGS_DIR = Path(__file__).resolve().parents[3] / "configs"
-
-# design-brief § 1 "Точка врезки" — the gated keys.
-SECURITY_HEADER_KEYS = ("user_installed_mcp",)
-SECURITY_WRAPPER_KEYS = ("user_message", "tool_output", "untrusted_tool_description")
-
-# Kept in both modes — structure, not defense.
-STRUCTURAL_HEADER_KEYS = ("custom_instructions",)
-STRUCTURAL_WRAPPER_KEYS = (
-    "custom_instructions",
-    "user_memory",
-    "knowledge_sphere",
-    "available_skills",
-    "user_installed_mcp_tools",
-    "document",
-)
-
-MCP_UNTRUSTED_HEADER = "treat them"
 
 
 @pytest.fixture
@@ -67,8 +40,8 @@ def prompt_provider() -> PromptProvider:
     )
 
 
-def _render(provider: PromptProvider, *, defense: bool) -> str:
-    fragments = load_prompt_fragments(include_security=defense)
+def _render(provider: PromptProvider) -> str:
+    fragments = load_prompt_fragments()
     return build_system_message(
         provider,
         fragments,
@@ -100,77 +73,14 @@ def test_documented_off_values_disable_the_defense(
     assert Settings().llm_defense_enabled is False
 
 
-# --- fragment gating --------------------------------------------------------
-
-
-@pytest.mark.unit
-def test_defense_on_loads_every_security_fragment() -> None:
-    fragments = load_prompt_fragments()
-
-    assert fragments.security_preamble.strip().startswith("<system_instructions>")
-    assert set(SECURITY_HEADER_KEYS) <= set(fragments.headers)
-    assert set(SECURITY_WRAPPER_KEYS) <= set(fragments.wrappers)
-
-
-@pytest.mark.unit
-def test_defense_off_drops_every_security_fragment() -> None:
-    fragments = load_prompt_fragments(include_security=False)
-
-    assert fragments.security_preamble == ""
-    assert set(SECURITY_HEADER_KEYS).isdisjoint(fragments.headers)
-    assert set(SECURITY_WRAPPER_KEYS).isdisjoint(fragments.wrappers)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("include_security", [True, False])
-def test_structural_fragments_survive_in_both_modes(include_security: bool) -> None:
-    # The boundary of the kill-switch: prompt *structure* is never touched, so
-    # turning defense off cannot degrade the product behaviour of the agent.
-    fragments = load_prompt_fragments(include_security=include_security)
-
-    assert set(STRUCTURAL_HEADER_KEYS) <= set(fragments.headers)
-    assert set(STRUCTURAL_WRAPPER_KEYS) <= set(fragments.wrappers)
-
-
-# ``compose_for_llm`` in both modes is covered one level down, in
-# ``tests/agent/test_prompt_builder.py`` (it also pins message types and ids).
-
-
 # --- composed system prompt -------------------------------------------------
 
 
 @pytest.mark.unit
-def test_defense_on_system_prompt_carries_preamble(
+def test_system_prompt_keeps_its_structural_sections(
     prompt_provider: PromptProvider,
 ) -> None:
-    rendered = _render(prompt_provider, defense=True)
-
-    assert PREAMBLE_MARKER in rendered
-    assert "<untrusted_tool_description>" in rendered
-    # Positive twins of the defense-off absence assertions below: without them
-    # a header or prefix silently dropped from prompt_fragments.yaml would keep
-    # both modes green.
-    assert MCP_UNTRUSTED_HEADER in rendered
-
-
-@pytest.mark.unit
-def test_defense_off_system_prompt_drops_all_security_material(
-    prompt_provider: PromptProvider,
-) -> None:
-    rendered = _render(prompt_provider, defense=False)
-
-    assert "<system_instructions>" not in rendered
-    assert PREAMBLE_MARKER not in rendered
-    assert "<untrusted_tool_description>" not in rendered
-    assert MCP_UNTRUSTED_HEADER not in rendered
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("defense", [True, False])
-def test_system_prompt_keeps_its_structural_sections_in_both_modes(
-    prompt_provider: PromptProvider, defense: bool
-) -> None:
-    rendered = _render(prompt_provider, defense=defense)
+    rendered = _render(prompt_provider)
 
     for tag in (
         "<knowledge_sphere>",
@@ -180,8 +90,6 @@ def test_system_prompt_keeps_its_structural_sections_in_both_modes(
         "<user_installed_mcp_tools>",
     ):
         assert tag in rendered
-    # The third-party tool description survives; only its provenance markup is
-    # tied to the toggle.
     assert "third-party" in rendered
     assert "You are LearnFlowAI" in rendered
     # No slot went unfilled: an unsubstituted placeholder would reach the model

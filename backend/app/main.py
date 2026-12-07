@@ -23,6 +23,7 @@ from app.agent.checkpoint_history import CheckpointHistory
 from app.agent.config import (
     PromptsRegistry,
     SubagentsConfig,
+    apply_free_rules,
     load_agent_config,
     load_error_messages,
     load_pricing_config,
@@ -334,9 +335,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     security_config = load_security_config(configs_dir / "security.yaml")
     pricing_config = load_pricing_config(configs_dir / "pricing.yaml")
     error_messages = load_error_messages(configs_dir / "error_messages.yaml")
-    prompt_fragments = load_prompt_fragments(
-        configs_dir / "prompt_fragments.yaml",
-        include_security=settings.llm_defense_enabled,
+    # Free rules shape the prompt once, here; ``LLM_DEFENSE_ENABLED`` does not
+    # touch them.
+    free_rules = security_config.free_rules
+    prompt_fragments = apply_free_rules(
+        load_prompt_fragments(configs_dir / "prompt_fragments.yaml"),
+        tool_output_tag=free_rules.tool_output_tag,
+        trust_boundary_prompt=free_rules.trust_boundary_prompt,
+        closed_data_prompt=free_rules.closed_data_prompt,
+        closed_data=security_config.closed_data,
     )
     prompts_registry = load_prompts_registry(configs_dir / "prompts.yaml")
 

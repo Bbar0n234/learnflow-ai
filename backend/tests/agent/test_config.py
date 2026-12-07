@@ -1,6 +1,6 @@
 """Unit: agent config models + loaders.
 
-Pure data logic: ``PromptFragmentsConfig.wrap`` (idempotent tag wrapping),
+Pure data logic: ``PromptFragmentsConfig.wrap`` (tag wrapping),
 ``open_close`` lookup, ``PromptsRegistry.resolve`` (config-path navigation), and
 that the real ``configs/*.yaml`` load into their typed models.
 """
@@ -36,15 +36,6 @@ def fragments() -> PromptFragmentsConfig:
 @pytest.mark.unit
 def test_wrap_adds_tags_around_text(fragments: PromptFragmentsConfig) -> None:
     assert fragments.wrap("user_message", "hi") == "<um>\nhi\n</um>"
-
-
-@pytest.mark.unit
-def test_wrap_is_idempotent_when_already_wrapped(
-    fragments: PromptFragmentsConfig,
-) -> None:
-    once = fragments.wrap("user_message", "hi")
-
-    assert fragments.wrap("user_message", once) == once
 
 
 @pytest.mark.unit

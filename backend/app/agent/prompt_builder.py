@@ -14,11 +14,17 @@ at the LLM composition boundary via ``compose_for_llm``.
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
 
 from app.agent.config import PromptFragmentsConfig
+from app.agent.enforcement.tool_content import (
+    ToolContent,
+    frame_text_blocks,
+    map_text_blocks,
+)
 
 
 def _wrap_section(fragments: PromptFragmentsConfig, key: str, body: str) -> str:
@@ -29,9 +35,26 @@ def _wrap_section(fragments: PromptFragmentsConfig, key: str, body: str) -> str:
     return f"{open_tag}\n{body}\n{close_tag}"
 
 
-def render_security_preamble_section(fragments: PromptFragmentsConfig) -> str:
-    """Return the security-preamble slot text as configured (empty when disabled)."""
-    return fragments.security_preamble
+def render_trust_boundary_section(fragments: PromptFragmentsConfig) -> str:
+    """The main agent's trust-boundary text; empty when the rule is off."""
+    return fragments.trust_boundary.strip()
+
+
+def render_trust_boundary_subagent_section(fragments: PromptFragmentsConfig) -> str:
+    """The subagent's trust-boundary text; empty when the rule is off."""
+    return fragments.trust_boundary_subagent.strip()
+
+
+def render_closed_data_section(fragments: PromptFragmentsConfig) -> str:
+    """Closed-data categories under their header; empty when the rule is off.
+
+    Shared by the agent and the subagent: both have outbound tools.
+    """
+    if not fragments.closed_data:
+        return ""
+    header = fragments.headers.get("closed_data", "").strip()
+    body = f"{header}\n\n{fragments.closed_data}" if header else fragments.closed_data
+    return _wrap_section(fragments, "closed_data", body)
 
 
 def render_custom_instructions_section(
@@ -118,7 +141,8 @@ def build_system_message(
     so callers do not need to pass a separate fallback string.
     """
     slots = {
-        "security_preamble_section": render_security_preamble_section(fragments),
+        "trust_boundary_section": render_trust_boundary_section(fragments),
+        "closed_data_section": render_closed_data_section(fragments),
         "custom_instructions_section": render_custom_instructions_section(
             fragments, custom_instructions
         ),
@@ -143,8 +167,32 @@ def wrap_user_message(fragments: PromptFragmentsConfig, text: str) -> str:
     return fragments.wrap("user_message", text)
 
 
-def wrap_tool_output(fragments: PromptFragmentsConfig, text: str) -> str:
-    return fragments.wrap("tool_output", text)
+def tool_output_id(tool_call_id: str) -> str:
+    """Short id of a result's tag, derived from its call id.
+
+    A page cannot guess it in advance, and it is the same on every model call
+    of the thread, so the prompt cache holds.
+    """
+    return hashlib.sha256(tool_call_id.encode("utf-8")).hexdigest()[:8]
+
+
+def wrap_tool_output(
+    fragments: PromptFragmentsConfig, content: ToolContent, tool_call_id: str
+) -> ToolContent:
+    """Tag a tool result, keeping a list of content blocks a list.
+
+    Every text block is escaped; the open tag goes before the first text block
+    and the close tag after the last. Without a configured ``tool_output``
+    wrapper the content passes through unchanged.
+    """
+    tags = fragments.tags("tool_output", id=tool_output_id(tool_call_id))
+    if tags is None:
+        return content
+    open_tag, close_tag = tags
+    escaped = map_text_blocks(
+        content, lambda text: fragments.escape("tool_output", text)
+    )
+    return frame_text_blocks(escaped, f"{open_tag}\n", f"\n{close_tag}")
 
 
 def compose_for_llm(
@@ -152,7 +200,8 @@ def compose_for_llm(
 ) -> list[BaseMessage]:
     """Return a NEW list with HumanMessage / ToolMessage wrapped for LLM composition.
 
-    The original list and its elements are not mutated. ``id`` is preserved so
+    The original list and its elements are not mutated. A tool result keeps
+    its ``id``, ``name``, ``status`` and ``additional_kwargs``, so the
     ``add_messages`` reducer keeps its identity guarantees.
     """
     result: list[BaseMessage] = []
@@ -167,14 +216,14 @@ def compose_for_llm(
                 )
             )
         elif isinstance(m, ToolMessage):
-            text = m.content if isinstance(m.content, str) else str(m.content)
             result.append(
-                ToolMessage(
-                    content=wrap_tool_output(fragments, text),
-                    id=m.id,
-                    tool_call_id=m.tool_call_id,
-                    name=m.name,
-                    additional_kwargs=dict(m.additional_kwargs),
+                m.model_copy(
+                    update={
+                        "content": wrap_tool_output(
+                            fragments, m.content, m.tool_call_id
+                        ),
+                        "additional_kwargs": dict(m.additional_kwargs),
+                    }
                 )
             )
         else:

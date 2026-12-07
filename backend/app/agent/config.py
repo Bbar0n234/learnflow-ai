@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -97,25 +98,95 @@ class ErrorMessagesConfig(BaseModel):
     upstream: str = "An upstream service is temporarily unavailable."
 
 
+_TAG_NAME_RE = re.compile(r"\s*<\s*([A-Za-z_][\w.-]*)")
+
+
+def _tag_name(open_tag: str) -> str | None:
+    match = _TAG_NAME_RE.match(open_tag)
+    return match.group(1) if match else None
+
+
 class PromptFragmentsConfig(BaseModel):
+    """Prompt pieces from ``configs/prompt_fragments.yaml``.
+
+    ``closed_data`` is not read from the file: the app fills it with the text
+    of ``closed-data.md`` through ``apply_free_rules`` at startup.
+    """
+
     headers: dict[str, str] = {}
     wrappers: dict[str, list[str]] = {}
-    security_preamble: str = ""
+    trust_boundary: str = ""
+    trust_boundary_subagent: str = ""
+    closed_data: str = ""
 
-    def wrap(self, key: str, text: str) -> str:
-        pair = self.wrappers.get(key)
-        if not pair or len(pair) != 2:
-            return text
+    def tags(self, key: str, **placeholders: str) -> tuple[str, str] | None:
+        """The wrapper's open and close tags, placeholders filled in."""
+        pair = self.open_close(key)
+        if pair is None:
+            return None
         open_tag, close_tag = pair
-        if text.startswith(open_tag) and text.endswith(close_tag):
+        if placeholders:
+            open_tag = open_tag.format(**placeholders)
+        return open_tag, close_tag
+
+    def escape(self, key: str, text: str) -> str:
+        """Defuse every ``<name`` and ``</name`` of the wrapper's own tag in ``text``.
+
+        Case-insensitive and whatever follows the name, so wrapped text can
+        neither close its wrapper nor open a look-alike one.
+        """
+        pair = self.open_close(key)
+        name = _tag_name(pair[0]) if pair else None
+        if not name:
             return text
-        return f"{open_tag}\n{text}\n{close_tag}"
+        pattern = re.compile(rf"<(\s*/?\s*{re.escape(name)})", re.IGNORECASE)
+        return pattern.sub(r"&lt;\1", text)
+
+    def wrap(self, key: str, text: str, **placeholders: str) -> str:
+        """Wrap ``text`` in the wrapper's tags, escaping the tags inside it.
+
+        Text that already looks wrapped is wrapped again: a page can start
+        and end with the tags itself.
+        """
+        tags = self.tags(key, **placeholders)
+        if tags is None:
+            return text
+        open_tag, close_tag = tags
+        return f"{open_tag}\n{self.escape(key, text)}\n{close_tag}"
 
     def open_close(self, key: str) -> tuple[str, str] | None:
         pair = self.wrappers.get(key)
         if not pair or len(pair) != 2:
             return None
         return pair[0], pair[1]
+
+
+def apply_free_rules(
+    fragments: PromptFragmentsConfig,
+    *,
+    tool_output_tag: bool,
+    trust_boundary_prompt: bool,
+    closed_data_prompt: bool,
+    closed_data: str,
+) -> PromptFragmentsConfig:
+    """Fragments with the security free rules applied, built once at startup.
+
+    Each switched-off rule removes exactly its own piece: the ``tool_output``
+    wrapper, both trust-boundary texts, or the closed-data text. The
+    ``user_message`` and ``untrusted_tool_description`` wrappers and the
+    ``user_installed_mcp`` header have no switch and always stay.
+    """
+    wrappers = dict(fragments.wrappers)
+    if not tool_output_tag:
+        wrappers.pop("tool_output", None)
+    update: dict[str, Any] = {
+        "wrappers": wrappers,
+        "closed_data": closed_data.strip() if closed_data_prompt else "",
+    }
+    if not trust_boundary_prompt:
+        update["trust_boundary"] = ""
+        update["trust_boundary_subagent"] = ""
+    return fragments.model_copy(update=update)
 
 
 class PromptEntry(BaseModel):
@@ -193,40 +264,11 @@ def load_error_messages(path: Path | None = None) -> ErrorMessagesConfig:
     return ErrorMessagesConfig(**data)
 
 
-# Security-specific prompt_fragments.yaml keys, gated by
-# ``load_prompt_fragments(include_security=False)`` (design-brief § 1 "Точка
-# врезки" — "Гасимые ключи"). Single grep-able source of truth: structural
-# keys (headers.custom_instructions; wrappers.{custom_instructions,
-# user_memory, knowledge_sphere, available_skills, user_installed_mcp_tools,
-# document}) are NOT listed here and remain present in both modes.
-_SECURITY_HEADER_KEYS: tuple[str, ...] = ("user_installed_mcp",)
-_SECURITY_WRAPPER_KEYS: tuple[str, ...] = (
-    "user_message",
-    "tool_output",
-    "untrusted_tool_description",
-)
-
-
-def load_prompt_fragments(
-    path: Path | None = None, *, include_security: bool = True
-) -> PromptFragmentsConfig:
+def load_prompt_fragments(path: Path | None = None) -> PromptFragmentsConfig:
     if path is None:
         path = _configs_dir() / "prompt_fragments.yaml"
     with open(path) as f:
         data = yaml.safe_load(f) or {}
-    if not include_security:
-        data = dict(data)
-        data.pop("security_preamble", None)
-        data["headers"] = {
-            key: value
-            for key, value in (data.get("headers") or {}).items()
-            if key not in _SECURITY_HEADER_KEYS
-        }
-        data["wrappers"] = {
-            key: value
-            for key, value in (data.get("wrappers") or {}).items()
-            if key not in _SECURITY_WRAPPER_KEYS
-        }
     return PromptFragmentsConfig(**data)
 
 

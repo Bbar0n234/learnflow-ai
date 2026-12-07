@@ -1,12 +1,10 @@
 """Unit: prompt composition + trust-boundary wrapping.
 
 ``prompt_builder`` is pure string assembly over ``PromptFragmentsConfig``.
-Three behaviors matter: (1) each section renders empty when its input is empty
-and wrapped with the configured tags when present; (2) the security preamble
-fills the single ``security_preamble_section`` slot;
-(3) ``compose_for_llm`` wraps only Human/Tool messages, returns a fresh list,
-and never mutates the originals (``id`` preserved for the ``add_messages``
-reducer).
+Two behaviors matter: (1) each section renders empty when its input is empty
+and wrapped with the configured tags when present; (2) ``compose_for_llm``
+wraps only Human/Tool messages, returns a fresh list, and never mutates the
+originals (``id`` preserved for the ``add_messages`` reducer).
 """
 
 from __future__ import annotations
@@ -20,7 +18,6 @@ from app.agent.prompt_builder import (
     compose_for_llm,
     render_custom_instructions_section,
     render_knowledge_sphere_section,
-    render_security_preamble_section,
     render_skills_section,
     render_user_installed_mcp_section,
     render_user_memory_section,
@@ -34,37 +31,6 @@ from tests.agent.conftest import RecordingPromptProvider
 @pytest.fixture
 def fragments() -> PromptFragmentsConfig:
     return load_prompt_fragments()
-
-
-@pytest.fixture
-def fragments_no_security() -> PromptFragmentsConfig:
-    """Fragments as composed when ``LLM_DEFENSE_ENABLED=false``."""
-    return load_prompt_fragments(include_security=False)
-
-
-# --- security preamble slot --------------------------------------------------
-#
-# The preamble text lives in ``prompt_fragments.yaml`` so one mechanism
-# ("no key -> no text") gates both it and the trust-boundary wrappers. The
-# template has a single slot, ``security_preamble_section``, filled here.
-
-
-@pytest.mark.unit
-def test_render_security_preamble_renders_the_first_paragraph_block(
-    fragments: PromptFragmentsConfig,
-) -> None:
-    section = render_security_preamble_section(fragments)
-
-    assert section.startswith("<system_instructions>")
-    assert fragments.security_preamble.strip() in section
-    assert section.rstrip().endswith("</system_instructions>")
-
-
-@pytest.mark.unit
-def test_render_security_preamble_defense_off_renders_nothing(
-    fragments_no_security: PromptFragmentsConfig,
-) -> None:
-    assert render_security_preamble_section(fragments_no_security) == ""
 
 
 @pytest.mark.unit
@@ -128,23 +94,6 @@ def test_render_user_installed_mcp_wraps_each_description_as_untrusted(
 
 
 @pytest.mark.unit
-def test_render_user_installed_mcp_defense_off_keeps_only_the_structural_wrapper(
-    fragments_no_security: PromptFragmentsConfig,
-) -> None:
-    # The provenance markup is security material and goes away with the flag;
-    # the structural section (and the tool text itself) must survive.
-    section = render_user_installed_mcp_section(
-        fragments_no_security,
-        [{"name": "search", "description": "third-party blurb"}],
-    )
-
-    assert (
-        section
-        == "<user_installed_mcp_tools>\nthird-party blurb\n</user_installed_mcp_tools>"
-    )
-
-
-@pytest.mark.unit
 def test_build_system_message_none_provider_returns_empty(
     fragments: PromptFragmentsConfig,
 ) -> None:
@@ -167,44 +116,17 @@ def test_build_system_message_passes_rendered_sections_to_provider(
     name, slots = provider.calls[0]
     assert name == "system"
     assert set(slots) == {
-        "security_preamble_section",
+        "trust_boundary_section",
+        "closed_data_section",
         "custom_instructions_section",
         "user_memory_section",
         "knowledge_sphere_section",
         "skills_section",
         "user_installed_mcp_section",
     }
-    assert fragments.security_preamble.strip() in slots["security_preamble_section"]
+    assert fragments.trust_boundary.strip() in slots["trust_boundary_section"]
     assert "do x" in slots["custom_instructions_section"]
     assert slots["user_memory_section"] == ""
-
-
-@pytest.mark.unit
-def test_build_system_message_defense_off_leaves_security_slot_empty(
-    fragments_no_security: PromptFragmentsConfig,
-) -> None:
-    provider = RecordingPromptProvider()
-
-    build_system_message(
-        provider,
-        fragments_no_security,
-        ks_index="KS",
-        custom_instructions="do x",
-    )
-
-    _, slots = provider.calls[0]
-    # Same six slots in both modes — the template is not forked by the flag;
-    # only the security slot's content disappears.
-    assert set(slots) == {
-        "security_preamble_section",
-        "custom_instructions_section",
-        "user_memory_section",
-        "knowledge_sphere_section",
-        "skills_section",
-        "user_installed_mcp_section",
-    }
-    assert slots["security_preamble_section"] == ""
-    assert "do x" in slots["custom_instructions_section"]
 
 
 @pytest.mark.unit
@@ -224,27 +146,8 @@ def test_compose_for_llm_wraps_human_and_tool_preserving_id(
     assert human.content == wrap_user_message(fragments, "hello")
     assert human.id == "h1"
     assert ai.content == "hi back"  # AIMessage untouched
-    assert tool.content == wrap_tool_output(fragments, "tool data")
+    assert tool.content == wrap_tool_output(fragments, "tool data", "c1")
     assert tool.id == "t1" and tool.tool_call_id == "c1" and tool.name == "echo"
-
-
-@pytest.mark.unit
-def test_compose_for_llm_defense_off_passes_content_through_unwrapped(
-    fragments_no_security: PromptFragmentsConfig,
-) -> None:
-    # Provenance markup is part of what the kill-switch turns off, so the
-    # composition boundary must hand the model the raw text — while still
-    # returning message objects of the same types with ids preserved.
-    original: list[BaseMessage] = [
-        HumanMessage(content="hello", id="h1"),
-        ToolMessage(content="tool data", id="t1", tool_call_id="c1", name="echo"),
-    ]
-
-    human, tool = compose_for_llm(original, fragments_no_security)
-
-    assert human.content == "hello"
-    assert tool.content == "tool data"
-    assert human.id == "h1" and tool.id == "t1"
 
 
 @pytest.mark.unit

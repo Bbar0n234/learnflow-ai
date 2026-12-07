@@ -37,6 +37,10 @@ from app.agent.config import (
     ResolvedModelConfig,
     SubagentSpec,
 )
+from app.agent.prompt_builder import (
+    render_closed_data_section,
+    render_trust_boundary_subagent_section,
+)
 from app.agent.security.guard import SecurityGuard
 from app.agent.security.types import SecurityMessages
 from app.agent.stream_events import make_tool_result_reporter
@@ -302,7 +306,13 @@ class SubagentRunner:
         spec = self._resolve_spec(agent_type)
         model_config = self._resolve_model_config(spec)
         llm = create_llm_from_config(self._settings, model_config, role="subagent")
-        system_prompt = self._prompt_provider.get_prompt(spec.prompt)
+        system_prompt = self._prompt_provider.get_prompt(
+            spec.prompt,
+            trust_boundary_section=render_trust_boundary_subagent_section(
+                self._prompt_fragments
+            ),
+            closed_data_section=render_closed_data_section(self._prompt_fragments),
+        )
 
         resolved_tools = [self._tool_pool[name] for name in spec.tools]
         # Wrap so every subagent tool call reports the same four events the

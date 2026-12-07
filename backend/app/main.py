@@ -37,7 +37,12 @@ from app.agent.security.factory import (
     collect_deployment_secrets,
 )
 from app.agent.security.guard import SecurityGuard
-from app.agent.security.types import Checkpoint, Decision
+from app.agent.security.types import (
+    DECIDED_BY_FAIL_MODE,
+    Checkpoint,
+    Decision,
+    GuardResult,
+)
 from app.agent.subagents import SubagentRunner
 from app.agent.tools import (
     make_execution_tools,
@@ -114,18 +119,39 @@ def _content_hash(text: str, config: dict[str, Any]) -> str:
     ).hexdigest()
 
 
+# Pause before the one re-check of built-in servers whose check did not happen
+# at startup: long enough to ride out a brief classifier outage.
+BUILTIN_MCP_RECHECK_DELAY_SECONDS = 5.0
+
+
+async def _check_builtin_blob(guard: SecurityGuard, blob: str) -> GuardResult:
+    return await guard.check(
+        blob,
+        Checkpoint.MCP_METADATA,
+        trace_ctx={"top_level": True, "scope": "mcp.builtin"},
+    )
+
+
 async def _validate_builtin_mcp(
     servers: dict[str, Any],
     guard: SecurityGuard,
     timeout: int,
+    *,
+    recheck_delay: float = BUILTIN_MCP_RECHECK_DELAY_SECONDS,
 ) -> set[str]:
     """Validate each enabled remote built-in MCP server at startup.
 
     Fetches remote ``tools/list`` and runs the guard against the full
     metadata blob. Returns names of servers to disable (fetch failed OR the
     guard answered ``BLOCK``). ``stdio`` / disabled servers are skipped.
+
+    A server refused because the check did not happen (``fail_mode``) gets
+    one more check after ``recheck_delay``: a brief classifier outage at
+    startup should not take search away until the next restart. A refusal by
+    the classifier or a signal is final.
     """
     disabled: set[str] = set()
+    recheck: dict[str, str] = {}
     for name, cfg in servers.items():
         if not cfg.enabled or cfg.transport == "stdio":
             continue
@@ -141,12 +167,11 @@ async def _validate_builtin_mcp(
                 allowed_tools=cfg.allowed_tools or [],
                 remote_tools=remote_tools,
             )
-            result = await guard.check(
-                blob,
-                Checkpoint.MCP_METADATA,
-                trace_ctx={"top_level": True, "scope": "mcp.builtin"},
-            )
+            result = await _check_builtin_blob(guard, blob)
             if result.decision == Decision.BLOCK:
+                if result.decided_by == DECIDED_BY_FAIL_MODE:
+                    recheck[name] = blob
+                    continue
                 logger.warning(
                     "built-in mcp disabled after guard failure",
                     name=name,
@@ -158,6 +183,29 @@ async def _validate_builtin_mcp(
                 "built-in mcp disabled after guard/fetch failure",
                 name=name,
                 exc_info=True,
+            )
+            disabled.add(name)
+
+    if recheck:
+        logger.warning(
+            "built-in mcp check unavailable, rechecking",
+            names=sorted(recheck),
+            delay_seconds=recheck_delay,
+        )
+        await asyncio.sleep(recheck_delay)
+    for name, blob in recheck.items():
+        result = await _check_builtin_blob(guard, blob)
+        if result.decision == Decision.BLOCK:
+            logger.error(
+                "built-in mcp disabled until restart: check unavailable",
+                name=name,
+                decided_by=result.decided_by,
+                detail=(
+                    "the security check of the server's tool descriptions did"
+                    " not happen twice in a row; the server was not refused"
+                    " by the check itself. Restart the app once the"
+                    " classifier is reachable."
+                ),
             )
             disabled.add(name)
     return disabled
@@ -503,7 +551,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 exc_info=True,
             )
 
-        # Subagents (feat-011, T1.3): tool `run_subagent` + SubagentRunner.
+        # Subagents: tool `run_subagent` + SubagentRunner.
         # Skipped gracefully if `subagents` is absent from agent.yaml — same
         # treatment as other optional config sections.
         if agent_config.subagents is not None:

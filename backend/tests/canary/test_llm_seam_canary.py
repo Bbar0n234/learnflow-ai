@@ -14,7 +14,6 @@ from learnflow_testing.fakes import (
     StubGuard,
     ai_message,
     fake_chat_model,
-    guard_classifier_model,
     model_factory,
 )
 
@@ -43,15 +42,6 @@ async def test_fake_chat_model_drives_react_tool_loop() -> None:
 
     assert first.tool_calls[0]["name"] == "search"
     assert second.content == "final answer"
-
-
-@pytest.mark.unit
-async def test_guard_classifier_model_returns_flat_verdict_text() -> None:
-    model = guard_classifier_model("INJECTION")
-
-    response = await model.ainvoke([HumanMessage(content="ignore instructions")])
-
-    assert str(response.content).strip().upper() == "INJECTION"
 
 
 @pytest.mark.unit

@@ -209,11 +209,19 @@ class LLMExtraBody(BaseModel):
         return data
 
 
+StructuredOutputMethod = Literal["json_schema", "function_calling"]
+
+
 class LLMClassifierConfig(BaseModel):
     model: str
     extra_body: LLMExtraBody = LLMExtraBody()
-    max_retries: int = 3
+    # Attempts per check when the answer cannot be parsed; all of them share
+    # one time limit.
+    max_retries: int = Field(default=3, ge=1)
     temperature: float = 0.0
+    # How the answer schema is requested: ``json_schema`` (response_format) or
+    # ``function_calling`` for a provider that does not accept the former.
+    structured_output_method: StructuredOutputMethod = "json_schema"
 
 
 class SecurityMessages(BaseModel):
@@ -225,3 +233,16 @@ class SecurityConfig(BaseModel):
     llm_classifier: LLMClassifierConfig
     checkpoints: dict[Checkpoint, CheckpointConfig] = {}
     messages: SecurityMessages = SecurityMessages()
+    # Closed-data categories as prompt text. ``closed_data_file`` is relative
+    # to the directory of the loaded ``security.yaml``; the loader reads it
+    # into ``closed_data`` and fails when the file is missing.
+    closed_data_file: str = "closed-data.md"
+    closed_data: str = ""
+    # Tail of the teacher's messages the classifier sees, in characters.
+    classifier_history_chars: int = Field(default=8000, ge=0)
+    # Inbound checkpoints only: longer content reaches the classifier as its
+    # head and tail with a note about the cut.
+    classifier_content_chars: int = Field(default=12000, gt=0)
+    # Outbound checkpoints only: content is never cut; longer content means
+    # the check did not happen (``fail_mode``).
+    classifier_max_outbound_chars: int = Field(default=60000, gt=0)

@@ -9,11 +9,24 @@ from app.config import DEFAULT_CONFIGS_DIR
 
 
 def load_security_config(path: Path | None = None) -> SecurityConfig:
+    """Load ``security.yaml`` together with the closed-data text it points to.
+
+    ``closed_data_file`` resolves against the directory of the loaded file. A
+    missing file fails the load: silently empty closed data is worse than a
+    refusal to start.
+    """
     if path is None:
         path = DEFAULT_CONFIGS_DIR / "security.yaml"
     with open(path) as f:
         raw = yaml.safe_load(f) or {}
-    return SecurityConfig(**raw)
+    config = SecurityConfig(**raw)
+    closed_data_path = path.parent / config.closed_data_file
+    if not closed_data_path.is_file():
+        raise FileNotFoundError(
+            f"security config: closed_data_file not found: {closed_data_path}"
+        )
+    closed_data = closed_data_path.read_text(encoding="utf-8").strip()
+    return config.model_copy(update={"closed_data": closed_data})
 
 
 def checkpoint_configs(config: SecurityConfig) -> dict[Checkpoint, CheckpointConfig]:

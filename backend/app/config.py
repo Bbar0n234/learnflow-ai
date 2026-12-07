@@ -62,11 +62,17 @@ class Settings(BaseSettings):
     langfuse_prompt_label: str = "development"
     langfuse_prompt_cache_ttl: int = 60
 
-    # Security (prompt injection protection)
-    # Операционный тумблер: выключает inline LLM-defense целиком (детекторы,
-    # LLM-классификатор, security-часть промпта); гранулярность для
-    # исследовательских прогонов — в configs/security.yaml, не здесь.
+    # Security (защита данных организации)
+    # Операционный тумблер классификатора защиты. Выключен — SecurityGuard
+    # строится без классификатора: бесплатные правила (детекторы, метки,
+    # системный промпт) работают, а всё, что они не решили, проходит.
+    # Выключатели отдельных правил — в configs/security.yaml, не здесь.
     llm_defense_enabled: bool = True
+
+    # Что делать, когда проверка не состоялась (таймаут, ошибка, неразборчивый
+    # ответ классификатора): deny — отказ, allow — пропуск. На проверке
+    # результата инструмента сбой пропускает всегда.
+    guard_fail_mode: Literal["deny", "allow"] = "deny"
 
     # Пишет полные входы каждой проверки SecurityGuard.check (JSONL) в файл по
     # этому пути. Пусто → запись выключена. В рабочем развёртывании не
@@ -90,7 +96,9 @@ class Settings(BaseSettings):
     redis_socket_timeout: float = 5.0
     redis_socket_connect_timeout: float = 5.0
     db_statement_timeout_seconds: int = 120
-    llm_guard_timeout_seconds: float = 45
+    # Предел на всю проверку классификатором вместе с повторами; он же —
+    # таймаут HTTP-клиента модели классификатора.
+    llm_guard_timeout_seconds: float = Field(20, gt=0)
     llm_summarizer_timeout_seconds: float = 300
     llm_max_retries: int = 2
     llm_image_timeout_seconds: float = 120

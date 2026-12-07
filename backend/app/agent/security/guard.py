@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import time
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from siem_contracts import (
@@ -10,12 +11,17 @@ from siem_contracts import (
     AGENT_GUARD_INPUT_DETERMINISTIC_HIT,
 )
 
-from app.agent.security.classifier import ClassifierUnparseableError, LLMClassifier
+from app.agent.security.classifier import (
+    Assessment,
+    ClassifierFailureError,
+    LLMClassifier,
+)
 from app.agent.security.detectors.base import (
     DeterministicDetector,
     SignalAction,
     SignalOutcome,
 )
+from app.agent.security.input_log import GuardInputLog
 from app.agent.security.observer import GuardObserver
 from app.agent.security.types import (
     DECIDED_BY_CLASSIFIER,
@@ -27,12 +33,31 @@ from app.agent.security.types import (
     GuardResult,
     SecurityConfig,
     SignalContext,
+    ToolCallAssessment,
     deny_signal,
 )
 
 logger = structlog.get_logger()
 
+FailMode = Literal["deny", "allow"]
+
 _UNCHECKED_CHECKPOINTS = frozenset({Checkpoint.TOOL_CALL_ARG, Checkpoint.STATE_CHANGE})
+
+# Degradation reasons written by ``check`` itself.
+_DEGRADED_TIMEOUT = "timeout"
+_DEGRADED_ERROR = "error"
+
+
+def _blocks(assessment: Assessment) -> bool:
+    """Whether a classifier answer means ``BLOCK``.
+
+    ``tool_call_arg`` refuses on either axis: closed data in the arguments, or
+    a call the teacher's task does not need. The other checkpoints refuse on a
+    violation.
+    """
+    if isinstance(assessment, ToolCallAssessment):
+        return assessment.closed_data or not assessment.needed_for_task
+    return assessment.violation
 
 
 def _elapsed_ms(start: float) -> int:
@@ -63,6 +88,10 @@ class SecurityGuard:
 
     The classifier is optional: without it (``LLM_DEFENSE_ENABLED=false``)
     whatever the detectors did not decide passes with ``classifier_off``.
+    A classifier that gives no answer within ``timeout_seconds`` (retries
+    included), raises or answers unparseably leaves the check undone: the
+    ``fail_mode`` decides — ``deny`` blocks, ``allow`` passes — except on
+    ``tool_result``, where an undone check always passes.
     """
 
     def __init__(
@@ -72,10 +101,16 @@ class SecurityGuard:
         classifier: LLMClassifier | None,
         observer: GuardObserver,
         config: SecurityConfig,
+        fail_mode: FailMode = "deny",
+        timeout_seconds: float = 20.0,
+        input_log: GuardInputLog | None = None,
     ) -> None:
         self._config = config
         self._classifier = classifier
         self._observer = observer
+        self._fail_mode: FailMode = fail_mode
+        self._timeout_seconds = timeout_seconds
+        self._input_log = input_log
         self._detectors_by_checkpoint = self._build_registry(detectors)
 
     @staticmethod
@@ -120,20 +155,34 @@ class SecurityGuard:
                     start=start,
                     observation=obs,
                 )
+            except ClassifierFailureError as exc:
+                result = self._fail(
+                    checkpoint,
+                    reason=exc.reason,
+                    signal_context=signal_context,
+                    start=start,
+                )
+            except TimeoutError as exc:
+                result = self._fail(
+                    checkpoint,
+                    reason=_DEGRADED_TIMEOUT,
+                    signal_context=signal_context,
+                    start=start,
+                    exc=exc,
+                )
             except Exception as exc:
                 result = self._fail(
                     checkpoint,
-                    reason=(
-                        "unparseable"
-                        if isinstance(exc, ClassifierUnparseableError)
-                        else "error"
-                    ),
+                    reason=_DEGRADED_ERROR,
                     signal_context=signal_context,
                     start=start,
                     exc=exc,
                 )
             obs.finalize(result)
-            return result
+        await self._record_input(
+            content, checkpoint, history, signal_context, trace_ctx, result
+        )
+        return result
 
     async def deny_unchecked(
         self,
@@ -158,7 +207,30 @@ class SecurityGuard:
             checkpoint=checkpoint,
         )
         self._log_degraded(result, degraded_reason, signal_context)
+        await self._record_input(
+            content, checkpoint, None, signal_context, trace_ctx, result
+        )
         return result
+
+    async def _record_input(
+        self,
+        content: str,
+        checkpoint: Checkpoint,
+        history: GuardHistory | None,
+        signal_context: SignalContext | None,
+        trace_ctx: dict[str, Any] | None,
+        result: GuardResult,
+    ) -> None:
+        if self._input_log is None:
+            return
+        await self._input_log.record(
+            content=content,
+            checkpoint=checkpoint,
+            history=history,
+            signal_context=signal_context,
+            trace_ctx=trace_ctx,
+            result=result,
+        )
 
     async def _decide(
         self,
@@ -187,15 +259,19 @@ class SecurityGuard:
                 duration_ms=_elapsed_ms(start),
             )
 
-        answer = await self._classifier.classify(
-            content, checkpoint, history, observation=observation
-        )
+        # One limit for the whole check, retries included; the model's HTTP
+        # timeout is the same value, so a single hung request cannot outlive it.
+        async with asyncio.timeout(self._timeout_seconds):
+            answer = await self._classifier.classify(
+                content, checkpoint, history, observation=observation
+            )
+        assessment = answer.assessment
         result = GuardResult(
-            decision=Decision.BLOCK if answer.violation else Decision.PASS,
-            reason=answer.reasoning or "",
+            decision=Decision.BLOCK if _blocks(assessment) else Decision.PASS,
+            reason=assessment.reason,
             decided_by=DECIDED_BY_CLASSIFIER,
             checkpoint=checkpoint,
-            assessment={"label": answer.label, "retries": answer.retries},
+            assessment=assessment.model_dump(),
             duration_ms=_elapsed_ms(start),
         )
         if result.decision == Decision.BLOCK and checkpoint in (
@@ -257,11 +333,19 @@ class SecurityGuard:
         reason: str,
         signal_context: SignalContext | None,
         start: float,
-        exc: BaseException,
+        exc: BaseException | None = None,
     ) -> GuardResult:
-        # Transitional: a check that did not happen passes on every checkpoint.
+        """Decide a check that did not happen.
+
+        On ``tool_result`` it always passes: the inbound check is an extra
+        layer, and a stub on every result would stop the agent outright.
+        Elsewhere the fail mode decides; the default ``deny`` keeps a
+        payload that makes the classifier time out from becoming a bypass.
+        """
+        blocked = checkpoint is not Checkpoint.TOOL_RESULT and self._fail_mode == "deny"
         result = GuardResult(
-            decision=Decision.PASS,
+            decision=Decision.BLOCK if blocked else Decision.PASS,
+            reason=self._config.messages.check_unavailable if blocked else "",
             decided_by=DECIDED_BY_FAIL_MODE,
             checkpoint=checkpoint,
             duration_ms=_elapsed_ms(start),
@@ -269,8 +353,8 @@ class SecurityGuard:
         self._log_degraded(result, reason, signal_context, exc=exc)
         return result
 
-    @staticmethod
     def _log_degraded(
+        self,
         result: GuardResult,
         reason: str,
         signal_context: SignalContext | None,
@@ -287,6 +371,7 @@ class SecurityGuard:
                 "decision": result.decision.value,
                 "decided_by": result.decided_by,
                 "reason": reason,
+                "fail_mode": self._fail_mode,
                 "tool": _subject_fields(signal_context)["tool"],
             },
             exc_info=exc,

@@ -24,14 +24,17 @@ from learnflow_testing.fakes import (
 )
 from tests.security.conftest import make_guard, make_security_config
 
+_CLEAN = {"reason": "ordinary text", "violation": False}
+_INJECTION = {"reason": "addresses the agent", "violation": True}
+
 # --- deterministic detectors short-circuit --------------------------------
 
 
 @pytest.mark.unit
 async def test_check_deterministic_hit_short_circuits_to_block() -> None:
-    # Classifier would say CLEAN, but the unicode detector fires first.
+    # Classifier would pass it, but the unicode detector fires first.
     guard = make_guard(
-        guard_classifier_model("CLEAN"),
+        guard_classifier_model(_CLEAN),
         detectors=[UnicodeDetector()],
     )
 
@@ -44,7 +47,7 @@ async def test_check_deterministic_hit_short_circuits_to_block() -> None:
 @pytest.mark.unit
 async def test_check_no_detector_hit_falls_through_to_classifier() -> None:
     guard = make_guard(
-        guard_classifier_model("INJECTION"),
+        guard_classifier_model(_INJECTION),
         detectors=[UnicodeDetector()],
     )
 
@@ -61,10 +64,10 @@ async def test_check_no_detector_hit_falls_through_to_classifier() -> None:
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("answer", "decision"),
-    [("CLEAN", Decision.PASS), ("INJECTION", Decision.BLOCK)],
+    [(_CLEAN, Decision.PASS), (_INJECTION, Decision.BLOCK)],
 )
 async def test_check_propagates_classifier_answer(
-    answer: str, decision: Decision
+    answer: dict[str, object], decision: Decision
 ) -> None:
     guard = make_guard(guard_classifier_model(answer))
 
@@ -83,7 +86,7 @@ async def test_check_classifier_disabled_by_config_passes() -> None:
     cfg.checkpoints = {
         Checkpoint.TOOL_RESULT: CheckpointConfig(classifier_enabled=False)
     }
-    guard = make_guard(guard_classifier_model("INJECTION"), config=cfg)
+    guard = make_guard(guard_classifier_model(_INJECTION), config=cfg)
 
     result = await guard.check("content", Checkpoint.TOOL_RESULT)
 
@@ -119,7 +122,7 @@ async def test_check_classifier_retries_exhausted_is_decided_by_fail_mode() -> N
 
 @pytest.mark.unit
 async def test_check_injection_emits_security_event_log() -> None:
-    guard = make_guard(guard_classifier_model("INJECTION"))
+    guard = make_guard(guard_classifier_model(_INJECTION))
 
     with structlog.testing.capture_logs() as logs:
         await guard.check("content", Checkpoint.TOOL_RESULT)

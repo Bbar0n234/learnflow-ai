@@ -1,9 +1,9 @@
 """Shared builders for the S2 agent-guard / prompt-injection scope.
 
 Everything here is in-memory and deterministic — no Postgres, no network, no
-Langfuse. The guard reads the LLM verdict as flat text, so a fake chat model in
-the classifier seam plus a disabled observer is enough to drive the whole
-verdict -> action pipeline. Heavier integration plumbing (real checkpointer,
+Langfuse. The classifier reads a structured answer, so a fake model with its own
+``with_structured_output`` in the classifier seam plus a disabled observer is
+enough to drive the whole answer -> decision pipeline. Heavier integration plumbing (real checkpointer,
 real DB) is deliberately faked: these tests probe the code's *reaction* to a
 verdict, not the infrastructure underneath.
 """

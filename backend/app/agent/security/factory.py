@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
 
@@ -12,6 +13,7 @@ from app.agent.security.classifier import LLMClassifier
 from app.agent.security.config import checkpoint_configs
 from app.agent.security.detectors import DeterministicDetector, UnicodeDetector
 from app.agent.security.guard import SecurityGuard
+from app.agent.security.input_log import GuardInputLog, JsonlGuardInputLog
 from app.agent.security.observer import GuardObserver
 from app.agent.security.types import SecurityConfig
 from app.config import Settings
@@ -60,7 +62,8 @@ def build_security_guard(
     ``classifier_llm`` replaces the model built from
     ``security_config.llm_classifier`` (tests and the stand pass a fake).
     ``deployment_secrets`` is accepted now and consumed by the credentials
-    signal.
+    signal. The fail mode, the time limit of one check and the input log
+    path come from ``settings``.
     """
     classifier: LLMClassifier | None = None
     if settings.llm_defense_enabled:
@@ -72,11 +75,17 @@ def build_security_guard(
             checkpoint_configs=checkpoint_configs(security_config),
         )
     detectors: list[DeterministicDetector] = [UnicodeDetector()]
+    input_log: GuardInputLog | None = None
+    if settings.guard_input_log_path:
+        input_log = JsonlGuardInputLog(Path(settings.guard_input_log_path))
     return SecurityGuard(
         detectors=detectors,
         classifier=classifier,
         observer=GuardObserver(enabled=langfuse_enabled),
         config=security_config,
+        fail_mode=settings.guard_fail_mode,
+        timeout_seconds=settings.llm_guard_timeout_seconds,
+        input_log=input_log,
     )
 
 

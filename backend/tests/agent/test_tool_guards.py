@@ -259,7 +259,9 @@ def _engine_guard(classifier_answer: str = "CLEAN") -> Any:
     thing that can reach the classifier behind it.
     """
     return make_guard(
-        guard_classifier_model(classifier_answer),
+        guard_classifier_model(
+            {"reason": "stub", "violation": classifier_answer == "INJECTION"}
+        ),
         detectors=[UnicodeDetector()],
     )
 

@@ -7,6 +7,8 @@ fake with the same surface drops into the seam (duck typing + ``Protocol``).
 
 from __future__ import annotations
 
+import asyncio
+import json
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -20,9 +22,13 @@ from app.agent.security.types import (
     SecurityMessages,
     SignalContext,
 )
+from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages.ai import UsageMetadata
+from langchain_core.runnables import Runnable, RunnableLambda
+from pydantic import BaseModel, Field
 
 
 def ai_message(
@@ -79,37 +85,102 @@ def model_factory(model: BaseChatModel) -> Any:
     return _factory
 
 
-def guard_classifier_model(answer: str) -> BaseChatModel:
-    """Fake LLM for the guard classifier: returns ``answer`` as flat text.
+ClassifierAnswerSpec = dict[str, Any] | BaseModel | str | BaseException
 
-    The classifier reads ``str(response.content).strip().upper()``; the label
-    ``INJECTION`` is a violation, ``CLEAN`` and ``SUSPICIOUS`` are not.
+
+class StructuredFakeChatModel(GenericFakeChatModel):
+    """Fake classifier model with its own ``with_structured_output``.
+
+    Stock ``GenericFakeChatModel.with_structured_output`` raises
+    ``NotImplementedError``. Here the wrapper returns what the real one does
+    with ``include_raw=True``: ``{"raw", "parsed", "parsing_error"}``. Each call
+    takes the next answer (the last one repeats):
+
+    * a dict or a Pydantic model — a parsed answer;
+    * a string — an unparseable answer: ``parsed=None`` with a parsing error;
+    * an exception — raised from the call.
+
+    ``calls`` records the messages of every call; ``structured_requests`` the
+    ``(schema, kwargs)`` of every ``with_structured_output``. ``delay`` makes
+    each call sleep first (a hung model when large).
     """
-    return fake_chat_model([AIMessage(content=answer)])
+
+    answers: list[Any] = Field(default_factory=list)
+    calls: list[list[BaseMessage]] = Field(default_factory=list)
+    structured_requests: list[tuple[Any, dict[str, Any]]] = Field(default_factory=list)
+    delay: float = 0.0
+
+    def with_structured_output(
+        self, schema: Any, **kwargs: Any
+    ) -> Runnable[Any, dict[str, Any]]:
+        self.structured_requests.append((schema, kwargs))
+
+        async def _answer(messages: Any) -> dict[str, Any]:
+            self.calls.append(list(messages))
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            index = min(len(self.calls), len(self.answers)) - 1
+            spec = self.answers[index] if self.answers else {}
+            if isinstance(spec, BaseException):
+                raise spec
+            usage = UsageMetadata(input_tokens=10, output_tokens=5, total_tokens=15)
+            if isinstance(spec, str):
+                return {
+                    "raw": AIMessage(content=spec, usage_metadata=usage),
+                    "parsed": None,
+                    "parsing_error": OutputParserException(f"unparseable: {spec!r}"),
+                }
+            parsed = spec.model_dump() if isinstance(spec, BaseModel) else dict(spec)
+            return {
+                "raw": AIMessage(content=json.dumps(parsed), usage_metadata=usage),
+                "parsed": parsed,
+                "parsing_error": None,
+            }
+
+        return RunnableLambda(_answer)
 
 
-def garbage_classifier_model(raw: str = "GARBAGE") -> BaseChatModel:
-    """Fake classifier LLM returning an unparseable answer on every attempt.
+def guard_classifier_model(*answers: ClassifierAnswerSpec) -> StructuredFakeChatModel:
+    """Fake classifier model answering ``answers`` in order, the last repeating.
+
+    An answer is the parsed structure of the checkpoint's schema, e.g.
+    ``{"reason": "...", "violation": True}`` or
+    ``{"reason": "...", "needed_for_task": True, "closed_data": False}``.
+    """
+    return StructuredFakeChatModel(messages=iter([]), answers=list(answers))
+
+
+def garbage_classifier_model(raw: str = "GARBAGE") -> StructuredFakeChatModel:
+    """Fake classifier model returning an unparseable answer on every attempt.
 
     Exercises the retry-then-fail branch: the guard decides by ``fail_mode``.
     """
-    return fake_chat_model([AIMessage(content=raw)] * 16)
+    return guard_classifier_model(raw)
+
+
+def hanging_classifier_model(seconds: float = 3600.0) -> StructuredFakeChatModel:
+    """Fake classifier model that does not answer in time — the time limit fires."""
+    return StructuredFakeChatModel(
+        messages=iter([]),
+        answers=[{"reason": "late", "violation": False}],
+        delay=seconds,
+    )
 
 
 class _RaisingModel(ToolBindingFakeChatModel):
     """Fake LLM whose ``ainvoke`` raises — models the model-failure branch.
 
-    Tool-binding so it also drops into the graph seam (``build_graph`` calls
-    ``bind_tools``); the classifier path that uses it never binds tools.
+    Tool-binding so it drops into the graph seam (``build_graph`` calls
+    ``bind_tools``).
     """
 
     async def ainvoke(self, *args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("simulated LLM failure")
 
 
-def raising_classifier_model() -> BaseChatModel:
-    """Fake classifier LLM that fails — the guard decides by ``fail_mode``."""
-    return _RaisingModel(messages=iter([AIMessage(content="")]))
+def raising_classifier_model() -> StructuredFakeChatModel:
+    """Fake classifier model whose call fails — the guard decides by ``fail_mode``."""
+    return guard_classifier_model(RuntimeError("simulated LLM failure"))
 
 
 def raising_chat_model() -> BaseChatModel:

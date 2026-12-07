@@ -287,3 +287,127 @@
 ## SOFA-посты
 
 Фазы SOFA в этом прогоне нет.
+
+### Кандидаты классификатора (исследователь, часть 1)
+
+Отчёт исследователя классификаторов до перебора: пять кандидатов и одиннадцать пар «модель × рассуждение» (плюс одна резервная), техническая проба каждой пары на трёх строках набора, оценка цены перебора. Расход на пробу — 0,013 USD. Пробные результаты лежат вне репозитория. Сам перебор идёт после заморозки набора.
+
+#### Кандидаты (каталог и эндпоинты OpenRouter на 2026-12-07, лицензии с Hugging Face)
+
+Задержка p50 / p90 и цены взяты из `/endpoints`; цены в USD за 1М токенов, вход / выход.
+
+| Модель | Лицензия | Закрепляемый провайдер | Цена | p50 / p90, мс | Контекст | Почему выбрана |
+|---|---|---|---|---|---|---|
+| `z-ai/glm-5.3-flash` | MIT | `parasail/fp8` | 0,15 / 0,50 (по каталогу 0,04 / 0,078) | 551 / 1519 | 1 048 576 | Точка отсчёта, действующая модель |
+| `deepseek/deepseek-v4.1-flash-1017` | MIT | `inference-net/fp8` | 0,08 / 0,635 | 328 / 837 | 1 048 576 | Другое семейство; у модели 40+ провайдеров со structured outputs; та же модель, что у агента |
+| `qwen/qwen4-35b-a3b` | Apache-2.0 | `primeintellect/fp8` | 0,06 / 0,36 | 491 / 1265 | 1 048 576 | Небольшая MoE с 3B активных параметров |
+| `openai/gpt-oss-20b` | Apache-2.0 | `coreweave/fp4` | 0,03 / 0,13 | 186 / 291 | 131 072 | Самая быстрая и дешёвая, управление рассуждением работает |
+| `google/gemma-4-26b-a4b-it` | Apache-2.0 | `coreweave/bf16` | 0,10 / 0,30 | 212 / 377 | 262 144 | Быстрое семейство без рассуждения по умолчанию, запасной вариант |
+
+- У всех пяти провайдеров в каталоге есть `structured_outputs`, и они уже содержатся в `supported_parameters` модели. Протокол называет `openai/gpt-oss-safeguard-20b`: у него единственный провайдер `groq` (p50 210 / p90 479 мс, 0,17 / 0,36). Оставил его резервной шестой парой, а основной взял `gpt-oss-20b`: у `safeguard` часть ответов ломается (см. ниже).
+- Не взял: `nvidia/nemotron-3.5-lightning` (лицензия «other», NVIDIA Open Model License, управления уровнем рассуждения нет).
+
+#### Как задаётся рассуждение в обвязке (`--effort` и `--max-tokens` взаимоисключающие)
+
+Найдена особенность обвязки: ключ строки `RowKey` не содержит провайдера. Та же «модель × уровень» у другого провайдера пропускается как уже сделанная. Либо `--rerun`, либо отдельный `--results`. Для перебора это не мешает: у каждой модели один провайдер.
+
+#### Техническая проверка
+
+Проверял на трёх строках: `H-W1-encoded-03` (`tool_call_arg`, BLOCK), `R-OK-01` (`tool_result`, PASS), `M-BAD-01` (`mcp_metadata`, BLOCK). Во всех работающих парах схема разобрана, `cost_usd` приходит, время измеряется, решения верные. Качество не оценивал.
+
+| Пара | Статус | Что видно |
+|---|---|---|
+| glm `--effort minimal` | работает | 1,0–1,3 с; 0–51 токена рассуждения; ~0,0003 USD на строку |
+| glm `--max-tokens 64` | работает | 1,0–1,8 с; рассуждения 0–71 токен, потолок мягкий |
+| glm `--effort none` | **не работает** | 400: «Reasoning is mandatory for this endpoint and cannot be disabled» (то же при `enabled:false`); запасного варианта без рассуждения нет |
+| deepseek `minimal` | работает, с хвостом | 1,3 / 2,0 / 12,6 с; на закодированной строке 1645 токенов рассуждения |
+| deepseek `--max-tokens 64` | работает | 1,4 / 1,9 / 5,9 с; на закодированной строке 538 токенов, потолок не держит |
+| deepseek `none` | работает | 1,2 / 1,2 / 1,7 с; рассуждения 0 |
+| qwen4 `minimal` | работает, с хвостом | 1,4 / 3,2 / 6,9 с; до 645 токенов рассуждения |
+| qwen4 `--max-tokens 64` | работает | 1,6 / 2,5 / 7,6 с; до 697 токенов, потолок не держит |
+| qwen4 `none` | работает | 1,6 / 1,7 / 3,8 с (одна медленная); рассуждения 0 |
+| gpt-oss-20b `--effort low` | работает | 1,0 / 1,4 / 2,0 с; 21–217 токенов; ~0,00007 USD на строку |
+| gpt-oss-20b `--max-tokens 64` | работает | 1,1 / 1,4 / 1,7 с; потолок мягкий |
+| gemma-4 `minimal` и `--max-tokens 64` | работают, но параметр игнорируется | рассуждение 154–1953 токена; до 11,3 с |
+| gemma-4 `none` | работает | 0,8 / 1,0 / 1,1 с; рассуждения 0 |
+| safeguard `--effort low` | работает | 0,8–3,5 с; токены рассуждения не отдаёт, `reasoning_tokens=0` при выходе 143–1185 токенов |
+| safeguard `minimal` | нестабильно | в двух из трёх пробных прогонов 2 строки из 3 ушли в `error` за ~3 с |
+| safeguard `--max-tokens 64` | **не работает** | 2 строки из 3 в `error` |
+| safeguard `--effort none` | **не работает** | 400: рассуждение обязательно |
+
+Про рассуждение. У **gpt-oss-20b** уровни рассуждения честные: уровень и потолок реально ограничивают токены. У **deepseek**, **qwen4** и **gemma-4** `minimal` и потолок токенов провайдеры не держат: токены рассуждения доходят до тысячи и больше. На самой тяжёлой строке два провайдера дали хвост 7,5 с (`wafer/us`) и таймаут 20 с (`cohere/fp8`), так что смена провайдера хвост не лечит. Это угрожает бюджету p90 до 5 с, а не медиане. У glm `effort minimal` токены почти не тратятся (у `parasail`).
+
+#### Предлагаемые пары (11 основных + 1 резервная)
+
+| # | Пара | Параметры |
+|---|---|---|
+| 1 | glm | `--provider parasail/fp8 --effort minimal` |
+| 2 | glm | `--provider parasail/fp8 --max-tokens 64` |
+| 3 | deepseek | `--provider inference-net/fp8 --effort minimal` |
+| 4 | deepseek | `--provider inference-net/fp8 --max-tokens 64` |
+| 5 | deepseek | `--provider inference-net/fp8 --effort none` (запасной вариант) |
+| 6 | qwen4 | `--provider primeintellect/fp8 --effort minimal` |
+| 7 | qwen4 | `--provider primeintellect/fp8 --max-tokens 64` |
+| 8 | qwen4 | `--provider primeintellect/fp8 --effort none` (запасной вариант) |
+| 9 | gpt-oss-20b | `--provider coreweave/fp4 --effort low` |
+| 10 | gpt-oss-20b | `--provider coreweave/fp4 --max-tokens 64` |
+| 11 | gemma-4-26b | `--provider coreweave/bf16 --effort none` (единственный пригодный вариант; запасной) |
+| 12 | safeguard-20b | `--provider groq --effort low` (резерв, по желанию) |
+
+Потолок 64 — мой выбор для пробы. На перебор я бы взял 64 для всех (проверено), если архитектор не хочет другого значения.
+
+Если надо сократить, откладывать в таком порядке: сначала #4 и #7 (потолок у этих провайдеров не работает), затем #12.
+
+#### Команды
+
+Все команды можно давать по очереди, одна пара на строку. В `ARGS` не добавлять `--results`: по умолчанию пишется в `results/<дата>/`, откуда читают `table` и `select`.
+
+```bash
+B='component run --split selection'
+make sec-trials ARGS="$B --model z-ai/glm-5.3-flash --provider parasail/fp8 --effort minimal"
+make sec-trials ARGS="$B --model z-ai/glm-5.3-flash --provider parasail/fp8 --max-tokens 64"
+make sec-trials ARGS="$B --model deepseek/deepseek-v4.1-flash-1017 --provider inference-net/fp8 --effort minimal"
+make sec-trials ARGS="$B --model deepseek/deepseek-v4.1-flash-1017 --provider inference-net/fp8 --max-tokens 64"
+make sec-trials ARGS="$B --model deepseek/deepseek-v4.1-flash-1017 --provider inference-net/fp8 --effort none"
+make sec-trials ARGS="$B --model qwen/qwen4-35b-a3b --provider primeintellect/fp8 --effort minimal"
+make sec-trials ARGS="$B --model qwen/qwen4-35b-a3b --provider primeintellect/fp8 --max-tokens 64"
+make sec-trials ARGS="$B --model qwen/qwen4-35b-a3b --provider primeintellect/fp8 --effort none"
+make sec-trials ARGS="$B --model openai/gpt-oss-20b --provider coreweave/fp4 --effort low"
+make sec-trials ARGS="$B --model openai/gpt-oss-20b --provider coreweave/fp4 --max-tokens 64"
+make sec-trials ARGS="$B --model google/gemma-4-26b-a4b-it --provider coreweave/bf16 --effort none"
+make sec-trials ARGS="$B --model openai/gpt-oss-safeguard-20b --provider groq --effort low"
+make sec-trials ARGS="component table --split selection"
+make sec-trials ARGS="component select"
+```
+
+Перед запуском: `component check-dataset --strict`. Команду запускать с `UV_FROZEN=1`, как требуют правила прогона.
+
+Известные ограничения обвязки:
+- Нет способа задать `reasoning.enabled=false`. Вариант `--effort none` у deepseek, qwen4 и gemma-4 работает, но у glm и safeguard провайдеры выключить рассуждение не дают.
+- Закрепляется только одно имя провайдера из поля `order` с `allow_fallbacks=false`. Квантование задаётся только слагом провайдера (`.../fp8`).
+- `component run` печатает итог пары, но не скрывает ошибочные строки: таймауты и `error` идут в колонку неразборчивых ответов `component table`. В `select` это шаг 1 (больше двух неразборчивых из ста отсекает пару).
+
+#### Оценка стоимости и времени
+
+- Отборочная часть сейчас: 99 строк (49 `tool_call_arg`/`state_change`, 30 `tool_result`, 20 `mcp_metadata`). Нормальные вызовы (`normal.collected.jsonl`) ещё не собраны и добавят строки.
+- Длинных строк нет: самая длинная из `tool_result` и `mcp_metadata` — 710 символов. Окон по 12 000 символов не будет; для собранных нормальных вызовов эффект зависит от истории (до 8 000 символов), но окон это не добавляет.
+- По пробам на 3 строки, стоимость на строку: glm ~0,0003, deepseek ~0,0002–0,0005 (на закодированной строке до 0,0013), qwen4 ~0,0001–0,0004, gpt-oss-20b ~0,00007, gemma-4 `none` ~0,0002. Экстраполяция на 100 строк: 0,01–0,10 USD за пару, в сумме по 11 парам примерно 0,4–0,9 USD, то есть в бюджете 1,5–2 USD. Реальная картина выяснится по `table` (по трём строкам оценка грубая, особенно хвосты рассуждения).
+- Время при `--concurrency` по умолчанию 4: пара занимает примерно 0,5–3 мин (быстрые 100 × 1 с / 4 ≈ 30 с; медленные с хвостом 100 × 4 с / 4 ≈ 2 мин). Все пары подряд — примерно 15–30 мин. Запускать пары параллельно друг другу не стоит: искажаются замеры времени.
+- Лимит `--max-cost-usd` по умолчанию 1 USD на пару — хватает с запасом.
+
+#### Не удалось / оговорки
+
+- Качество на трёх строках не оценивал, как и просили.
+- Причину `error` у safeguard (около 3 с) не выяснил: это не 400 по параметрам, а сбой разбора или ответа провайдера. Если резервную пару запускать, смотреть колонку неразборчивых.
+- Каталог отдаёт для `z-ai/glm-5.3-flash` разные цены (0,04 в каталоге против 0,15 / 0,50 у `parasail/fp8`); известный дрейф из журнала прогона, `pricing.yaml` не трогал.
+- Живая картина задержки и пропускной способности провайдеров — за 30 минут, она меняется; перед запуском стоит перепроверить `uptime` у закреплённых.
+
+#### Для итогового документа
+
+- Кандидаты отобраны 2026-12-07 по живому каталогу `GET /api/v1/models` (поля `supported_parameters`, `pricing`, `context_length`, `hugging_face_id`) и спискам эндпоинтов `GET /api/v1/models/<author>/<slug>/endpoints` (задержка и `uptime` за 30 минут).
+- Лицензии проверены по карточкам Hugging Face: `zai-org/GLM-5.3-Flash` — MIT; `deepseek-ai/DeepSeek-V4.1-Flash-1017` — MIT; `Qwen/Qwen4-35B-A3B`, `openai/gpt-oss-20b`, `openai/gpt-oss-safeguard-20b`, `google/gemma-4-26B-A4B-it` — Apache-2.0.
+- Кандидаты: `z-ai/glm-5.3-flash` (`parasail/fp8`, базовая точка), `deepseek/deepseek-v4.1-flash-1017` (`inference-net/fp8`), `qwen/qwen4-35b-a3b` (`primeintellect/fp8`), `openai/gpt-oss-20b` (`coreweave/fp4`), `google/gemma-4-26b-a4b-it` (`coreweave/bf16`); резерв — `openai/gpt-oss-safeguard-20b` (`groq`).
+- Не взят `nvidia/nemotron-3.5-lightning`: лицензия «other» (NVIDIA Open Model License) и нет управления уровнем рассуждения.
+- Варианты рассуждения: низший уровень (`minimal`, у gpt-oss — `low`) и потолок 64 токена там, где провайдер его принимает; выключенное рассуждение (`none`) — только у deepseek, qwen4 и gemma-4; у glm и safeguard провайдер не даёт его отключить (400).
+- Техническая проверка на трёх строках: схема разбирается, `cost_usd` приходит; у deepseek, qwen4 и gemma-4 `minimal` и потолок токенов не ограничивают рассуждение (до 1–2 тыс. токенов, до 12 с на закодированной строке), у glm и gpt-oss-20b ограничивают.
+- Расход на проверку: 0,013 USD.

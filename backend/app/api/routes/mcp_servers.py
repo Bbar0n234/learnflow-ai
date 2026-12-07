@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, HTTPException, Request
@@ -55,10 +55,49 @@ def _get_tool_resolver(request: Request) -> Any:
 def _build_mcp_service(request: Request, session: Any) -> McpServerService:
     return McpServerService(
         repo=MCPServerRepository(session),
-        guard=getattr(request.app.state, "security_guard", None),
+        guard=request.app.state.security_guard,
         encryption=_get_encryption(request),
         mcp_timeout=request.app.state.settings.mcp_timeout_seconds,
         allow_private_urls=request.app.state.settings.mcp_allow_private_urls,
+    )
+
+
+async def _recheck_inherited_on_enable(
+    *,
+    request: Request,
+    session: Any,
+    scope: Literal["project", "thread"],
+    scope_id: uuid.UUID,
+    server_id: uuid.UUID,
+    user_id: uuid.UUID,
+    project_id: uuid.UUID,
+) -> None:
+    """Fetch and check an inherited server before it is switched back on.
+
+    Only the off -> on move of an active server is checked. A server the caller
+    may not inherit is a 404, so the check cannot be skipped by a foreign id.
+    """
+    repo = MCPServerRepository(session)
+    if server_id not in await repo.list_disabled_ids(scope, scope_id):
+        return
+    owner_id = user_id
+    owner_scope: Literal["user", "project"] = "user"
+    server: UserMCPServer | ProjectMCPServer | None = None
+    user_server = await repo.get_user_server(server_id)
+    if user_server is not None and user_server.user_id == user_id:
+        server = user_server
+    elif scope == "thread":
+        project_server = await repo.get_project_server(server_id)
+        if project_server is not None and project_server.project_id == project_id:
+            server = project_server
+            owner_id = project_id
+            owner_scope = "project"
+    if server is None:
+        raise HTTPException(status_code=404, detail="Сервер не найден")
+    if not server.is_active:
+        return
+    await _build_mcp_service(request, session).recheck_on_enable(
+        scope=owner_scope, owner_id=owner_id, server=server
     )
 
 
@@ -393,10 +432,21 @@ async def toggle_project_inherited(
     server_id: uuid.UUID,
     body: ToggleInheritedRequest,
     project: UserProject,
+    user: CurrentUser,
     session: DBSession,
     request: Request,
 ) -> ToggleInheritedResponse:
     repo = MCPServerRepository(session)
+    if not body.disabled:
+        await _recheck_inherited_on_enable(
+            request=request,
+            session=session,
+            scope="project",
+            scope_id=project.id,
+            server_id=server_id,
+            user_id=user.id,
+            project_id=project.id,
+        )
     await repo.set_disable("project", project.id, server_id, disabled=body.disabled)
     _get_tool_resolver(request).invalidate("project", project.id)
     return ToggleInheritedResponse(disabled=body.disabled)
@@ -548,10 +598,21 @@ async def toggle_thread_inherited(
     thread: UserThread,
     body: ToggleInheritedRequest,
     project: UserProject,
+    user: CurrentUser,
     session: DBSession,
     request: Request,
 ) -> ToggleInheritedResponse:
     repo = MCPServerRepository(session)
+    if not body.disabled:
+        await _recheck_inherited_on_enable(
+            request=request,
+            session=session,
+            scope="thread",
+            scope_id=thread.thread_id,
+            server_id=server_id,
+            user_id=user.id,
+            project_id=project.id,
+        )
     await repo.set_disable(
         "thread", thread.thread_id, server_id, disabled=body.disabled
     )

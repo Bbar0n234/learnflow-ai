@@ -2,6 +2,7 @@ import os
 from typing import Any
 
 import structlog
+from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import (
     SSEConnection,
@@ -11,6 +12,7 @@ from langchain_mcp_adapters.sessions import (
 )
 
 from app.agent.config import MCPServerConfig
+from app.agent.enforcement.origin import TOOL_ORIGIN_METADATA_KEY
 
 logger = structlog.get_logger()
 
@@ -96,3 +98,33 @@ def create_mcp_client(
         return None
     connections = build_mcp_connections(servers, timeout)
     return MultiServerMCPClient(connections)
+
+
+_NON_DEFINITION_METADATA_KEYS = frozenset({"_meta", TOOL_ORIGIN_METADATA_KEY})
+
+
+def tool_definition(tool: BaseTool) -> dict[str, Any]:
+    """What the model sees of an MCP tool: name, description, schema, annotations.
+
+    ``inputSchema`` is the whole schema, ``annotations`` is the adapter's tool
+    metadata without ``_meta`` and the origin stamp.
+    """
+    schema = tool.args_schema
+    schema_dict: Any
+    if isinstance(schema, dict):
+        schema_dict = schema
+    elif schema is not None and hasattr(schema, "model_json_schema"):
+        schema_dict = schema.model_json_schema()
+    else:
+        schema_dict = {}
+    annotations = {
+        key: value
+        for key, value in (tool.metadata or {}).items()
+        if key not in _NON_DEFINITION_METADATA_KEYS
+    }
+    return {
+        "name": tool.name,
+        "description": tool.description or "",
+        "inputSchema": schema_dict,
+        "annotations": annotations,
+    }

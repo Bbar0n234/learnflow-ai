@@ -134,7 +134,7 @@ def _service(
 ) -> McpServerService:
     return McpServerService(
         repo=cast(MCPServerRepository, repo),
-        guard=cast(SecurityGuard, guard) if guard is not None else None,
+        guard=cast(SecurityGuard, guard or StubGuard()),
         encryption=encryption or EncryptionService(_fernet_key()),
     )
 
@@ -219,7 +219,7 @@ async def test_guard_and_persist_private_address_follows_the_setting(
     repo = FakeMCPRepo()
     service = McpServerService(
         repo=cast(MCPServerRepository, repo),
-        guard=None,
+        guard=cast(SecurityGuard, StubGuard()),
         encryption=EncryptionService(_fernet_key()),
         allow_private_urls=allow_private_urls,
     )
@@ -247,7 +247,7 @@ async def test_guard_and_persist_unreachable_host_maps_to_503(
 
     monkeypatch.setattr(mcp_module, "fetch_remote_metadata", _boom)
     repo = FakeMCPRepo()
-    service = _service(repo, guard=None)
+    service = _service(repo, guard=StubGuard())
 
     with pytest.raises(UpstreamUnavailableError) as exc:
         await service.guard_and_persist(
@@ -265,7 +265,7 @@ async def test_guard_and_persist_encrypts_api_key_and_stores_hint(
     _stub_network(monkeypatch)
     repo = FakeMCPRepo()
     enc = EncryptionService(_fernet_key())
-    service = _service(repo, guard=None, encryption=enc)
+    service = _service(repo, guard=StubGuard(), encryption=enc)
 
     await service.guard_and_persist(
         scope="user",
@@ -286,7 +286,7 @@ async def test_guard_and_persist_api_key_without_encryption_raises_503(
 ) -> None:
     _stub_network(monkeypatch)
     repo = FakeMCPRepo()
-    service = _service(repo, guard=None, encryption=EncryptionService(""))
+    service = _service(repo, guard=StubGuard(), encryption=EncryptionService(""))
 
     with pytest.raises(UpstreamUnavailableError):
         await service.guard_and_persist(
@@ -298,6 +298,7 @@ async def test_guard_and_persist_api_key_without_encryption_raises_503(
 
 def _existing_server() -> SimpleNamespace:
     return SimpleNamespace(
+        id=uuid.uuid4(),
         name="weather",
         transport="http",
         url="https://old.example.com",

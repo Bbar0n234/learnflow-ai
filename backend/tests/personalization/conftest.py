@@ -36,6 +36,7 @@ from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from langgraph.store.memory import InMemoryStore
+from learnflow_testing.fakes import StubGuard
 
 
 class StubPromptProvider:
@@ -96,7 +97,7 @@ def configured_app(app: FastAPI, agent_config: AgentConfig) -> FastAPI:
         agent_config=agent_config,
     )
     app.state.store = InMemoryStore()
-    app.state.security_guard = None
+    app.state.security_guard = StubGuard()
     app.state.agent_config = agent_config
     app.state.settings = SimpleNamespace(
         mcp_timeout_seconds=30, mcp_allow_private_urls=False

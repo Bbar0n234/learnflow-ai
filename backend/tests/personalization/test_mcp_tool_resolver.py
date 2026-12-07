@@ -31,6 +31,7 @@ from app.services.mcp_tool_resolver import (
     MCPToolResolver,
 )
 from cryptography.fernet import Fernet
+from learnflow_testing.fakes import StubGuard
 
 _UID = uuid.uuid4()
 _PID = uuid.uuid4()
@@ -40,6 +41,9 @@ _TID = uuid.uuid4()
 class _Tool:
     def __init__(self, name: str) -> None:
         self.name = name
+        self.description = ""
+        self.args_schema: dict[str, Any] = {}
+        self.metadata: dict[str, Any] | None = None
 
 
 class _Clock:
@@ -62,6 +66,7 @@ def _resolver(global_names: set[str] | None = None, **kwargs: Any) -> MCPToolRes
         session_factory=lambda: None,  # type: ignore[arg-type]
         encryption_service=EncryptionService(""),
         global_tool_names=global_names or set(),
+        security_guard=StubGuard(),
         **kwargs,
     )
 
@@ -280,7 +285,12 @@ async def test_failure_is_negatively_cached_until_ttl_expiry(
 
 
 def _server(name: str, tools: list[str]) -> SimpleNamespace:
-    return SimpleNamespace(id=uuid.uuid4(), name=name, tools=[_Tool(t) for t in tools])
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        name=name,
+        url="https://mcp.example.com",
+        tools=[_Tool(t) for t in tools],
+    )
 
 
 def _wire_merge(

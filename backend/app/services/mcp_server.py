@@ -3,9 +3,12 @@
 Security invariants enforced here for every CRUD entry-point:
 remote ``tools/list`` fetch → ``SecurityGuard.check(Checkpoint.MCP_METADATA)``
 against the full blob → SSRF validation → API-key encryption → persistence.
-Unreachable hosts are fail-closed (HTTP 503). Update paths revalidate only
-when mutable surface (``url`` / ``transport`` / ``allowed_tools`` / ``name``
-/ reactivate) changes.
+The guard always exists: with the classifier off, deterministic signals still
+decide. Unreachable hosts are fail-closed (HTTP 503). Update paths revalidate
+only when mutable surface (``url`` / ``transport`` / ``allowed_tools`` /
+``name`` / reactivate) changes. Re-enabling an inherited server that is
+switched off in the current scope runs the same fetch-and-check flow
+(``recheck_on_enable``).
 """
 
 from __future__ import annotations
@@ -18,8 +21,9 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import SSEConnection, StreamableHttpConnection
 
 from app.agent.security.guard import SecurityGuard
-from app.agent.security.types import Checkpoint, Decision
+from app.agent.security.types import Checkpoint, Decision, McpToolRef, SignalContext
 from app.api.schemas.mcp_servers import MCPServerCreate, MCPServerUpdate
+from app.infra.mcp import tool_definition
 from app.repositories.mcp_server import MCPServerRepository
 from app.services.encryption import EncryptionService
 from app.services.exceptions import (
@@ -67,33 +71,14 @@ async def fetch_remote_metadata(
 ) -> list[dict[str, Any]]:
     """Fetch ``tools/list`` from a remote MCP server.
 
-    Returns a list of ``{name, description, inputSchema}`` dicts. Raises on
+    Returns a list of ``{name, description, inputSchema, annotations}`` dicts. Raises on
     connectivity / protocol errors — callers map to 503.
     """
     conn = _build_test_connection(url, transport, api_key, timeout)
     client = MultiServerMCPClient({"_validate": conn})
     tools = await client.get_tools(server_name="_validate")
 
-    result: list[dict[str, Any]] = []
-    for tool in tools:
-        schema = getattr(tool, "args_schema", None) or getattr(
-            tool, "input_schema", None
-        )
-        schema_dict: Any
-        if schema is not None and hasattr(schema, "model_json_schema"):
-            schema_dict = schema.model_json_schema()
-        elif isinstance(schema, dict):
-            schema_dict = schema
-        else:
-            schema_dict = {}
-        result.append(
-            {
-                "name": getattr(tool, "name", ""),
-                "description": getattr(tool, "description", "") or "",
-                "inputSchema": schema_dict,
-            }
-        )
-    return result
+    return [tool_definition(tool) for tool in tools]
 
 
 def extract_schema_text(schema: Any) -> str:
@@ -165,7 +150,7 @@ class McpServerService:
     def __init__(
         self,
         repo: MCPServerRepository,
-        guard: SecurityGuard | None,
+        guard: SecurityGuard,
         encryption: EncryptionService,
         mcp_timeout: int = 30,
         allow_private_urls: bool = False,
@@ -187,20 +172,15 @@ class McpServerService:
         plaintext_api_key = getattr(payload, "api_key", None)
         url_str = str(payload.url)
 
-        remote_tools = await self._fetch_or_503(
-            url=url_str,
-            transport=payload.transport,
-            api_key=plaintext_api_key,
-        )
-
-        await self._guard_blob(
+        await self._fetch_and_guard(
             scope=scope,
             owner_id=owner_id,
+            server_id=None,
             name=payload.name,
             transport=payload.transport,
             url=url_str,
             allowed_tools=payload.allowed_tools or [],
-            remote_tools=remote_tools,
+            api_key=plaintext_api_key,
         )
 
         data = self._validate_and_encrypt(payload)
@@ -231,46 +211,82 @@ class McpServerService:
         """
         data = self._apply_update_fields(server, payload)
 
-        revalidate = self._needs_revalidation(server, payload)
-        if revalidate and self._guard is not None:
-            new_name = payload.name if payload.name is not None else server.name
-            new_transport = (
-                payload.transport if payload.transport is not None else server.transport
-            )
-            new_url = str(payload.url) if payload.url is not None else server.url
-            new_allowed = (
-                payload.allowed_tools
-                if payload.allowed_tools is not None
-                else (server.allowed_tools or [])
-            )
-            api_key_plain = getattr(payload, "api_key", None)
-            if (
-                not api_key_plain
-                and server.api_key_encrypted
-                and self._encryption.is_available
-            ):
-                api_key_plain = self._encryption.decrypt(server.api_key_encrypted)
-
-            remote_tools = await self._fetch_or_503(
-                url=new_url,
-                transport=new_transport,
-                api_key=api_key_plain,
-            )
-            await self._guard_blob(
+        if self._needs_revalidation(server, payload):
+            await self._fetch_and_guard(
                 scope=scope,
                 owner_id=owner_id,
-                name=new_name,
-                transport=new_transport,
-                url=new_url,
-                allowed_tools=new_allowed,
-                remote_tools=remote_tools,
+                server_id=server.id,
+                name=payload.name if payload.name is not None else server.name,
+                transport=(
+                    payload.transport
+                    if payload.transport is not None
+                    else server.transport
+                ),
+                url=str(payload.url) if payload.url is not None else server.url,
+                allowed_tools=(
+                    payload.allowed_tools
+                    if payload.allowed_tools is not None
+                    else (server.allowed_tools or [])
+                ),
+                api_key=getattr(payload, "api_key", None)
+                or self._stored_api_key(server),
             )
 
         if data:
             server = await self._repo.update(server, **data)
         return server
 
+    async def recheck_on_enable(
+        self,
+        *,
+        scope: Scope,
+        owner_id: uuid.UUID,
+        server: Any,
+    ) -> None:
+        """Fetch and check a stored server before it is switched back on."""
+        await self._fetch_and_guard(
+            scope=scope,
+            owner_id=owner_id,
+            server_id=server.id,
+            name=server.name,
+            transport=server.transport,
+            url=server.url,
+            allowed_tools=server.allowed_tools or [],
+            api_key=self._stored_api_key(server),
+        )
+
     # -------------------------------------------------------------- helpers
+
+    def _stored_api_key(self, server: Any) -> str | None:
+        if server.api_key_encrypted and self._encryption.is_available:
+            return self._encryption.decrypt(server.api_key_encrypted)
+        return None
+
+    async def _fetch_and_guard(
+        self,
+        *,
+        scope: Scope,
+        owner_id: uuid.UUID,
+        server_id: uuid.UUID | None,
+        name: str,
+        transport: str,
+        url: str,
+        allowed_tools: list[str],
+        api_key: str | None,
+    ) -> None:
+        remote_tools = await self._fetch_or_503(
+            url=url, transport=transport, api_key=api_key
+        )
+        await self._guard_blob(
+            scope=scope,
+            owner_id=owner_id,
+            server_id=server_id,
+            name=name,
+            transport=transport,
+            url=url,
+            allowed_tools=allowed_tools,
+            remote_tools=remote_tools,
+        )
 
     async def _fetch_or_503(
         self, *, url: str, transport: str, api_key: str | None
@@ -294,14 +310,13 @@ class McpServerService:
         *,
         scope: Scope,
         owner_id: uuid.UUID,
+        server_id: uuid.UUID | None,
         name: str,
         transport: str,
         url: str,
         allowed_tools: list[str],
         remote_tools: list[dict[str, Any]],
     ) -> None:
-        if self._guard is None:
-            return
         blob = serialize_mcp_meta_blob(
             name=name,
             transport=transport,
@@ -317,11 +332,16 @@ class McpServerService:
                 "user_id": str(owner_id),
                 "scope": f"mcp.{scope}",
             },
+            signal_context=SignalContext(
+                mcp_tool=McpToolRef(
+                    server_id=str(server_id) if server_id is not None else None,
+                    server=name,
+                )
+            ),
         )
         if result.decision == Decision.BLOCK:
             logger.warning(
-                "mcp metadata injection blocked",
-                security_event=True,
+                "mcp server metadata rejected",
                 checkpoint=Checkpoint.MCP_METADATA.value,
                 decision=result.decision.value,
                 user_id=str(owner_id),

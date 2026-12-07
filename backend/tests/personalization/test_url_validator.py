@@ -97,3 +97,43 @@ def test_validate_url_unresolvable_hostname_raises_invalid_url(
 
     with pytest.raises(InvalidURLError):
         validate_url("http://nonexistent.invalid")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "private_ip", ["127.0.0.1", "10.1.2.3", "192.168.1.10", "::1", "::ffff:10.0.0.1"]
+)
+def test_validate_url_allow_private_accepts_internal_addresses(
+    monkeypatch: pytest.MonkeyPatch, private_ip: str
+) -> None:
+    _stub_resolution(monkeypatch, private_ip)
+
+    # No exception == accepted.
+    validate_url("http://stand.example.com/mcp", allow_private=True)
+
+
+@pytest.mark.unit
+def test_validate_url_private_is_rejected_unless_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_resolution(monkeypatch, "127.0.0.1")
+
+    with pytest.raises(SecurityPolicyViolationError):
+        validate_url("http://localhost:9000/mcp")
+    with pytest.raises(SecurityPolicyViolationError):
+        validate_url("http://localhost:9000/mcp", allow_private=False)
+
+
+@pytest.mark.unit
+def test_validate_url_allow_private_still_requires_a_resolvable_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _raise(host: str, port: object, *a: object, **k: object) -> list[tuple]:
+        raise socket.gaierror("name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _raise)
+
+    with pytest.raises(InvalidURLError):
+        validate_url("http://nonexistent.invalid", allow_private=True)
+    with pytest.raises(InvalidURLError):
+        validate_url("not-a-url", allow_private=True)

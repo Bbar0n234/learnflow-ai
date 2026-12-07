@@ -36,7 +36,9 @@ class ModelConfigResolver:
             if thread_settings and thread_settings.model_name:
                 return ResolvedModelConfig(
                     model=thread_settings.model_name,
-                    extra_body=self._resolve_extra_body(thread_settings.extra_body),
+                    extra_body=self._resolve_extra_body(
+                        thread_settings.extra_body, thread_settings.model_name
+                    ),
                     source="thread",
                 )
 
@@ -46,7 +48,9 @@ class ModelConfigResolver:
             if project_settings and project_settings.model_name:
                 return ResolvedModelConfig(
                     model=project_settings.model_name,
-                    extra_body=self._resolve_extra_body(project_settings.extra_body),
+                    extra_body=self._resolve_extra_body(
+                        project_settings.extra_body, project_settings.model_name
+                    ),
                     source="project",
                 )
 
@@ -55,7 +59,9 @@ class ModelConfigResolver:
         if user_settings and user_settings.model_name:
             return ResolvedModelConfig(
                 model=user_settings.model_name,
-                extra_body=self._resolve_extra_body(user_settings.extra_body),
+                extra_body=self._resolve_extra_body(
+                    user_settings.extra_body, user_settings.model_name
+                ),
                 source="user",
             )
 
@@ -76,14 +82,22 @@ class ModelConfigResolver:
         return self._from_llm_config(self._llm_config)
 
     def _resolve_extra_body(
-        self, scope_extra_body: dict[str, Any] | None
+        self, scope_extra_body: dict[str, Any] | None, model: str
     ) -> dict[str, Any] | None:
-        """Fall back to the agent.yaml ``llm.extra_body`` when the scope-override carries none."""
+        """Fall back to the agent.yaml ``llm.extra_body`` when the scope-override carries none.
+
+        ``provider`` routing (pinned upstreams, quantization) belongs to the
+        default model: the inherited copy drops it for any other model, since a
+        provider list that does not serve it would fail the request.
+        """
         if scope_extra_body:
             return scope_extra_body
-        return (
-            dict(self._llm_config.extra_body) if self._llm_config.extra_body else None
-        )
+        if not self._llm_config.extra_body:
+            return None
+        inherited = dict(self._llm_config.extra_body)
+        if model != self._llm_config.model:
+            inherited.pop("provider", None)
+        return inherited or None
 
     @staticmethod
     def _from_llm_config(llm: LLMConfig) -> ResolvedModelConfig:

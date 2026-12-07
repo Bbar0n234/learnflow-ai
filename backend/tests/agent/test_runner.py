@@ -302,7 +302,7 @@ async def test_subagent_steps_reach_the_parent_stream_with_parent_call_id(
     )
     monkeypatch.setattr(
         "app.agent.subagents.runner.create_llm_from_config",
-        lambda _settings, _model_config: streaming_tool_fake(
+        lambda _settings, _model_config, **_kwargs: streaming_tool_fake(
             [
                 AIMessage(
                     content="",

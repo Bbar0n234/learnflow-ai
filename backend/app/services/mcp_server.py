@@ -168,11 +168,13 @@ class McpServerService:
         guard: SecurityGuard | None,
         encryption: EncryptionService,
         mcp_timeout: int = 30,
+        allow_private_urls: bool = False,
     ) -> None:
         self._repo = repo
         self._guard = guard
         self._encryption = encryption
         self._mcp_timeout = mcp_timeout
+        self._allow_private_urls = allow_private_urls
 
     async def guard_and_persist(
         self,
@@ -274,7 +276,7 @@ class McpServerService:
         self, *, url: str, transport: str, api_key: str | None
     ) -> list[dict[str, Any]]:
         # validate_url raises InvalidURLError (400) or SecurityPolicyViolationError (422)
-        validate_url(url)
+        validate_url(url, allow_private=self._allow_private_urls)
         try:
             return await fetch_remote_metadata(
                 url, transport, api_key, self._mcp_timeout
@@ -358,7 +360,7 @@ class McpServerService:
         if payload.url is not None:
             url_str = str(payload.url)
             # validate_url raises InvalidURLError (400) or SecurityPolicyViolationError (422) directly
-            validate_url(url_str)
+            validate_url(url_str, allow_private=self._allow_private_urls)
             data["url"] = url_str
         if payload.name is not None:
             data["name"] = payload.name
@@ -392,7 +394,7 @@ class McpServerService:
 
         url_str = str(body.url)
         # validate_url raises InvalidURLError (400) or SecurityPolicyViolationError (422) directly
-        validate_url(url_str)
+        validate_url(url_str, allow_private=self._allow_private_urls)
         data["url"] = url_str
 
         data["name"] = body.name

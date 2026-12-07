@@ -3,7 +3,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 
 class Checkpoint(StrEnum):
@@ -73,11 +73,38 @@ class CheckpointConfig(BaseModel):
 class ReasoningOptions(BaseModel):
     effort: str | None = None
     exclude: bool | None = None
+    # Reasoning token ceiling. OpenRouter accepts it instead of ``effort``,
+    # not together with it.
+    max_tokens: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _effort_or_max_tokens(self) -> ReasoningOptions:
+        if self.effort is not None and self.max_tokens is not None:
+            raise ValueError("reasoning: set either effort or max_tokens, not both")
+        return self
+
+
+class ProviderOptions(BaseModel):
+    """OpenRouter provider routing for the classifier request.
+
+    ``order`` + ``allow_fallbacks=False`` pins the call to the listed
+    provider(s); ``require_parameters=True`` keeps the request away from
+    providers that would silently drop a parameter such as ``response_format``.
+    """
+
+    order: list[str] = Field(min_length=1)
+    allow_fallbacks: bool = False
+    require_parameters: bool = True
+    quantizations: list[str] | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return self.model_dump(exclude_none=True)
 
 
 class LLMExtraBody(BaseModel):
     include_reasoning: bool = False
     reasoning: ReasoningOptions | None = None
+    provider: ProviderOptions | None = None
 
     def as_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {}
@@ -87,6 +114,8 @@ class LLMExtraBody(BaseModel):
             reasoning = self.reasoning.model_dump(exclude_none=True)
             if reasoning:
                 data["reasoning"] = reasoning
+        if self.provider is not None:
+            data["provider"] = self.provider.as_dict()
         return data
 
 

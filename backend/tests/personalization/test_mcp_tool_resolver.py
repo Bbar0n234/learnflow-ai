@@ -26,7 +26,7 @@ from app.models.mcp_server import UserMCPServer
 from app.services import mcp_tool_resolver as resolver_module
 from app.services.encryption import EncryptionService
 from app.services.mcp_tool_resolver import (
-    CACHE_TTL_SECONDS,
+    DEFAULT_CACHE_TTL_SECONDS,
     MAX_USER_TOOLS,
     MCPToolResolver,
 )
@@ -57,11 +57,12 @@ class _Clock:
         return self.now
 
 
-def _resolver(global_names: set[str] | None = None) -> MCPToolResolver:
+def _resolver(global_names: set[str] | None = None, **kwargs: Any) -> MCPToolResolver:
     return MCPToolResolver(
         session_factory=lambda: None,  # type: ignore[arg-type]
         encryption_service=EncryptionService(""),
         global_tool_names=global_names or set(),
+        **kwargs,
     )
 
 
@@ -166,7 +167,7 @@ async def test_cache_expires_after_ttl_and_recomputes(
 
     first = await resolver.resolve(_UID, _PID, _TID)
     # Still inside the TTL window — served from cache, no recompute.
-    clock.now += CACHE_TTL_SECONDS - 1
+    clock.now += DEFAULT_CACHE_TTL_SECONDS - 1
     mid = await resolver.resolve(_UID, _PID, _TID)
     assert calls["n"] == 1
     assert [t.name for t in mid] == [t.name for t in first] == ["tool-1"]
@@ -176,6 +177,62 @@ async def test_cache_expires_after_ttl_and_recomputes(
     after = await resolver.resolve(_UID, _PID, _TID)
     assert calls["n"] == 2
     assert [t.name for t in after] == ["tool-2"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("ttl", "advance", "expected_calls"),
+    [
+        (5, 4, 1),  # still fresh
+        (5, 6, 2),  # expired — far earlier than the 300 s default
+        (0, 0, 2),  # TTL 0 disables caching
+    ],
+)
+async def test_cache_lifetime_comes_from_the_constructor(
+    monkeypatch: pytest.MonkeyPatch, ttl: int, advance: int, expected_calls: int
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(resolver_module, "time", clock)
+    resolver = _resolver(cache_ttl_seconds=ttl)
+    calls = {"n": 0}
+
+    async def _uncached(u: Any, p: Any, t: Any) -> list[_Tool]:
+        calls["n"] += 1
+        return [_Tool("tool")]
+
+    monkeypatch.setattr(resolver, "_resolve_uncached", _uncached)
+
+    await resolver.resolve(_UID, _PID, _TID)
+    clock.now += advance
+    await resolver.resolve(_UID, _PID, _TID)
+
+    assert calls["n"] == expected_calls
+
+
+class _StopBeforeConnect(Exception):
+    pass
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("allow_private", [False, True])
+async def test_connection_time_ssrf_check_follows_allow_private_urls(
+    monkeypatch: pytest.MonkeyPatch, allow_private: bool
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def _spy(url: str, *, allow_private: bool = False) -> None:
+        seen["url"] = url
+        seen["allow_private"] = allow_private
+        raise _StopBeforeConnect
+
+    monkeypatch.setattr(resolver_module, "validate_url", _spy)
+    resolver = _resolver(allow_private_urls=allow_private)
+    server = cast(Any, SimpleNamespace(url="http://10.0.0.5/mcp"))
+
+    with pytest.raises(_StopBeforeConnect):
+        await resolver._fetch_tools(server)
+
+    assert seen == {"url": "http://10.0.0.5/mcp", "allow_private": allow_private}
 
 
 @pytest.mark.unit
@@ -213,7 +270,7 @@ async def test_failure_is_negatively_cached_until_ttl_expiry(
     assert calls["n"] == 1
 
     # After the TTL the entry is recomputed and the healthy backend is seen.
-    clock.now += CACHE_TTL_SECONDS + 1
+    clock.now += DEFAULT_CACHE_TTL_SECONDS + 1
     after = await resolver.resolve(_UID, _PID, _TID)
     assert [t.name for t in after] == ["recovered"]
     assert calls["n"] == 2
@@ -412,7 +469,7 @@ def _fake_mcp_client(
     filtering) instead of stubbing it wholesale. ``captured`` receives the
     single connection dict so header injection can be asserted.
     """
-    monkeypatch.setattr(resolver_module, "validate_url", lambda url: None)
+    monkeypatch.setattr(resolver_module, "validate_url", lambda url, **_: None)
 
     class _Client:
         def __init__(self, connections: dict[str, Any]) -> None:

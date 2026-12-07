@@ -81,9 +81,12 @@ def _make_runner(
     which declare the search_web/read_url duo) resolve.
     """
 
-    def _fake_create_llm(_settings: Any, model_config: ResolvedModelConfig) -> Any:
+    def _fake_create_llm(
+        _settings: Any, model_config: ResolvedModelConfig, **kwargs: Any
+    ) -> Any:
         if captured is not None:
             captured["model_config"] = model_config
+            captured["llm_kwargs"] = kwargs
         return model
 
     monkeypatch.setattr(
@@ -237,6 +240,28 @@ async def test_run_uses_subagents_llm_default_when_spec_has_no_override(
     # judge declares no ``model`` — falls back to the global subagents default.
     assert agent_config.subagents is not None
     assert captured["model_config"].model == agent_config.subagents.llm.model
+
+
+async def test_run_builds_the_model_with_the_subagent_usage_role(
+    monkeypatch: pytest.MonkeyPatch,
+    agent_config: AgentConfig,
+    prompt_fragments: Any,
+    prompt_provider: RecordingPromptProvider,
+) -> None:
+    captured: dict[str, Any] = {}
+    runner = _make_runner(
+        monkeypatch,
+        agent_config,
+        prompt_fragments,
+        prompt_provider,
+        CapturingModel([AIMessage(content="ok")]),
+        captured=captured,
+    )
+
+    await runner.run("judge", "task")
+
+    # The ``llm.usage`` events of subagent calls must not read as the agent's.
+    assert captured["llm_kwargs"] == {"role": "subagent"}
 
 
 async def test_run_uses_per_spec_model_override_when_present(

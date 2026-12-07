@@ -7,6 +7,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel
 
+from app.config import DEFAULT_CONFIGS_DIR
+
 
 class LLMConfig(BaseModel):
     model: str
@@ -164,7 +166,7 @@ class ResolvedModelConfig:
 
 
 def _configs_dir() -> Path:
-    return Path(__file__).resolve().parents[3] / "configs"
+    return DEFAULT_CONFIGS_DIR
 
 
 def load_agent_config(path: Path | None = None) -> AgentConfig:

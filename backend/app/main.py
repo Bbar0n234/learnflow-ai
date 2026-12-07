@@ -270,9 +270,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     transport_holder = EventTransportHolder()
     app.state.security_transport_holder = transport_holder
 
+    configs_dir = settings.configs_path
+
     setup_logging(
         log_level=settings.log_level,
-        config_path=Path(__file__).resolve().parents[2] / "configs" / "logging.yaml",
+        config_path=configs_dir / "logging.yaml",
         security_event_processor=make_security_event_processor(transport_holder),
         log_file=settings.log_file,
     )
@@ -289,14 +291,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "langfuse init failed, proceeding without tracing", exc_info=True
         )
 
-    agent_config = load_agent_config()
-    security_config = load_security_config()
-    pricing_config = load_pricing_config()
-    error_messages = load_error_messages()
+    agent_config = load_agent_config(configs_dir / "agent.yaml")
+    security_config = load_security_config(configs_dir / "security.yaml")
+    pricing_config = load_pricing_config(configs_dir / "pricing.yaml")
+    error_messages = load_error_messages(configs_dir / "error_messages.yaml")
     prompt_fragments = load_prompt_fragments(
-        include_security=settings.llm_defense_enabled
+        configs_dir / "prompt_fragments.yaml",
+        include_security=settings.llm_defense_enabled,
     )
-    prompts_registry = load_prompts_registry()
+    prompts_registry = load_prompts_registry(configs_dir / "prompts.yaml")
 
     try:
         ensure_model_definitions(pricing_config.models, enabled=langfuse_enabled)
@@ -359,7 +362,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.geoip_reader = open_geoip_reader(settings.geoip_db_path)
 
     # PromptProvider
-    prompts_dir = Path(__file__).resolve().parents[2] / "configs" / "prompts"
+    prompts_dir = configs_dir / "prompts"
     langfuse_client = None
     if langfuse_enabled:
         langfuse_client = get_langfuse_client()
@@ -585,7 +588,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             encryption_service=encryption_service,
             global_tool_names=global_tool_names,
             mcp_timeout=settings.mcp_timeout_seconds,
+            cache_ttl_seconds=settings.mcp_tools_cache_ttl_seconds,
+            allow_private_urls=settings.mcp_allow_private_urls,
         )
+        if settings.mcp_allow_private_urls:
+            logger.warning("mcp private urls allowed", setting="MCP_ALLOW_PRIVATE_URLS")
 
         app.state.tool_resolver = tool_resolver
 

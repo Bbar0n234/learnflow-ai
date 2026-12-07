@@ -21,6 +21,7 @@ import pytest
 from app.agent.config import ImageConfig
 from app.infra.image_generation import generate_image
 from app.services.exceptions import UpstreamUnavailableError
+from structlog.testing import capture_logs
 
 pytestmark = pytest.mark.unit
 
@@ -73,6 +74,60 @@ async def test_generate_image_decodes_bytes_media_type_and_cost(
     assert result.data == _PNG
     assert result.media_type == "image/png"
     assert result.cost == 0.067
+
+
+async def test_generate_image_writes_one_llm_usage_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "data": [{"b64_json": _B64, "media_type": "image/png"}],
+                "usage": {"input_tokens": 12, "output_tokens": 1290, "cost": 0.04},
+                "provider": "Google AI Studio",
+            },
+        )
+
+    _install_transport(monkeypatch, _handler)
+
+    with capture_logs() as logs:
+        await generate_image(
+            _settings(), ImageConfig(model="img-model"), prompt="a cat"
+        )
+
+    events = [e for e in logs if e["event"] == "llm.usage"]
+    assert len(events) == 1
+    assert {
+        k: events[0][k]
+        for k in (
+            "role",
+            "model",
+            "provider",
+            "input_tokens",
+            "output_tokens",
+            "cost_usd",
+        )
+    } == {
+        "role": "image",
+        "model": "img-model",
+        "provider": "Google AI Studio",
+        "input_tokens": 12,
+        "output_tokens": 1290,
+        "cost_usd": 0.04,
+    }
+    assert isinstance(events[0]["duration_ms"], int)
+
+
+async def test_generate_image_failure_writes_no_llm_usage_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_transport(monkeypatch, lambda request: httpx.Response(500, json={}))
+
+    with capture_logs() as logs, pytest.raises(UpstreamUnavailableError):
+        await generate_image(_settings(), ImageConfig(model="m"), prompt="a cat")
+
+    assert [e for e in logs if e["event"] == "llm.usage"] == []
 
 
 async def test_generate_image_sends_expected_request(

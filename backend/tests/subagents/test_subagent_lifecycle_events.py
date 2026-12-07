@@ -126,7 +126,7 @@ def _make_runner(
 ) -> SubagentRunner:
     monkeypatch.setattr(
         "app.agent.subagents.runner.create_llm_from_config",
-        lambda _settings, _model_config: model,
+        lambda _settings, _model_config, **_kwargs: model,
     )
     return SubagentRunner(
         agent_config=_config(subagent_tool.name),

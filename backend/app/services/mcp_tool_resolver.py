@@ -18,7 +18,7 @@ from app.services.url_validator import mcp_no_redirect_client_factory, validate_
 logger = structlog.get_logger()
 
 MAX_USER_TOOLS = 20
-CACHE_TTL_SECONDS = 300  # 5 minutes
+DEFAULT_CACHE_TTL_SECONDS = 300  # 5 minutes
 
 # Cache key: (user_id, project_id, thread_id) as strings
 _CacheKey = tuple[str, str, str]
@@ -35,11 +35,15 @@ class MCPToolResolver:
         encryption_service: EncryptionService,
         global_tool_names: set[str],
         mcp_timeout: int = 30,
+        cache_ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS,
+        allow_private_urls: bool = False,
     ) -> None:
         self._session_factory = session_factory
         self._encryption = encryption_service
         self._global_tool_names = global_tool_names
         self._mcp_timeout = mcp_timeout
+        self._cache_ttl_seconds = cache_ttl_seconds
+        self._allow_private_urls = allow_private_urls
         self._cache: dict[_CacheKey, tuple[list[BaseTool], float]] = {}
 
     async def resolve(
@@ -51,14 +55,14 @@ class MCPToolResolver:
         """Resolve user MCP tools via additive merge: thread ∪ project ∪ user.
 
         Returns deduplicated tools list (max MAX_USER_TOOLS).
-        Cached for CACHE_TTL_SECONDS per scope combination.
+        Cached for ``cache_ttl_seconds`` per scope combination.
         """
         key: _CacheKey = (str(user_id), str(project_id), str(thread_id))
 
         cached = self._cache.get(key)
         if cached is not None:
             tools, timestamp = cached
-            if time.monotonic() - timestamp < CACHE_TTL_SECONDS:
+            if time.monotonic() - timestamp < self._cache_ttl_seconds:
                 return tools
 
         try:
@@ -141,7 +145,7 @@ class MCPToolResolver:
     ) -> list[BaseTool]:
         """Fetch tools from a single MCP server with connection-time SSRF check."""
         # Connection-time SSRF validation (defense in depth)
-        validate_url(server.url)
+        validate_url(server.url, allow_private=self._allow_private_urls)
 
         headers: dict[str, Any] = {}
         if server.api_key_encrypted and self._encryption.is_available:

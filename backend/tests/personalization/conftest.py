@@ -98,7 +98,9 @@ def configured_app(app: FastAPI, agent_config: AgentConfig) -> FastAPI:
     app.state.store = InMemoryStore()
     app.state.security_guard = None
     app.state.agent_config = agent_config
-    app.state.settings = SimpleNamespace(mcp_timeout_seconds=30)
+    app.state.settings = SimpleNamespace(
+        mcp_timeout_seconds=30, mcp_allow_private_urls=False
+    )
     app.state.encryption_service = EncryptionService(fernet_key())
     app.state.tool_resolver = SpyToolResolver()
     app.state.agent_runner = SimpleNamespace(_model_resolver=resolver)

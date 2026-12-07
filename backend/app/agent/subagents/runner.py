@@ -301,7 +301,7 @@ class SubagentRunner:
     ) -> str:
         spec = self._resolve_spec(agent_type)
         model_config = self._resolve_model_config(spec)
-        llm = create_llm_from_config(self._settings, model_config)
+        llm = create_llm_from_config(self._settings, model_config, role="subagent")
         system_prompt = self._prompt_provider.get_prompt(spec.prompt)
 
         resolved_tools = [self._tool_pool[name] for name in spec.tools]
@@ -344,8 +344,8 @@ class SubagentRunner:
         # Bounds the ReAct tool-calling cycle (design-brief § "Tools субагента:
         # ... Ограничение цикла"): a delegated subtask is a single bounded
         # piece of work, not an open-ended agent loop. Operational knob —
-        # ``subagents.recursion_limit`` in ``configs/agent.yaml`` (default 10,
-        # ~5 tool round-trips, well under LangGraph's own default of 25).
+        # ``subagents.recursion_limit`` in ``configs/agent.yaml`` (each tool
+        # round-trip costs two steps: model node + tools node).
         run_config: RunnableConfig = {
             **(config or {}),
             "tags": tags,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -9,6 +10,7 @@ import httpx
 import structlog
 
 from app.config import Settings
+from app.infra.llm_usage import log_llm_usage
 from app.services.exceptions import UpstreamUnavailableError
 
 if TYPE_CHECKING:
@@ -70,6 +72,7 @@ async def generate_image(
     url = f"{settings.llm_base_url}/images"
     headers = {"Authorization": f"Bearer {settings.llm_api_key}"}
 
+    started = time.monotonic()
     try:
         async with httpx.AsyncClient(
             timeout=settings.llm_image_timeout_seconds
@@ -133,5 +136,21 @@ async def generate_image(
 
     usage = payload.get("usage") or {}
     cost = usage.get("cost")
+
+    provider = payload.get("provider")
+    input_tokens = usage.get("input_tokens", usage.get("prompt_tokens"))
+    output_tokens = usage.get("output_tokens", usage.get("completion_tokens"))
+    log_llm_usage(
+        role="image",
+        model=image_config.model,
+        provider=provider if isinstance(provider, str) and provider else None,
+        usage=(
+            {"input_tokens": input_tokens, "output_tokens": output_tokens}
+            if input_tokens is not None or output_tokens is not None
+            else None
+        ),
+        duration_ms=int((time.monotonic() - started) * 1000),
+        cost_usd=float(cost) if isinstance(cost, int | float) else None,
+    )
 
     return ImageGenerationResult(data=image_bytes, media_type=media_type, cost=cost)

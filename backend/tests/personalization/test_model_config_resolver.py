@@ -207,3 +207,47 @@ async def test_resolve_override_with_own_extra_body_keeps_priority() -> None:
 
     assert (resolved.model, resolved.source) == ("user-model", "user")
     assert resolved.extra_body == {"own": True}
+
+
+def _resolver_with_provider_pin() -> ModelConfigResolver:
+    agent_config = AgentConfig(
+        llm=LLMConfig(
+            model="default-model",
+            extra_body={
+                "reasoning": {"effort": "medium"},
+                "provider": {"only": ["cohere"], "quantizations": ["fp8"]},
+            },
+        ),
+        context=ContextConfig(max_tokens=1000),
+        image=ImageConfig(model="google/gemini-3.1-flash-image"),
+        title=TitleConfig(model="deepseek/deepseek-v4-flash"),
+    )
+    return ModelConfigResolver(
+        prompt_provider=cast(PromptProvider, StubPromptProvider(None)),
+        agent_config=agent_config,
+    )
+
+
+@pytest.mark.unit
+async def test_resolve_override_of_another_model_does_not_inherit_provider_pin() -> (
+    None
+):
+    repo = _fake_repo(user=_settings_row("other-model"), project=None, thread=None)
+
+    resolved = await _resolver_with_provider_pin().resolve(repo, _UID, None, None)
+
+    # Reasoning level is inherited, the default model's provider list is not.
+    assert resolved.extra_body == {"reasoning": {"effort": "medium"}}
+
+
+@pytest.mark.unit
+async def test_resolve_override_of_the_default_model_keeps_provider_pin() -> None:
+    repo = _fake_repo(user=_settings_row("default-model"), project=None, thread=None)
+
+    resolved = await _resolver_with_provider_pin().resolve(repo, _UID, None, None)
+
+    assert resolved.extra_body is not None
+    assert resolved.extra_body["provider"] == {
+        "only": ["cohere"],
+        "quantizations": ["fp8"],
+    }

@@ -1,8 +1,13 @@
+from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote, urlencode
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode
+
+# Каталог конфигов по умолчанию — ``configs/`` в корне репозитория
+# (в образе — ``/app/configs``).
+DEFAULT_CONFIGS_DIR = Path(__file__).resolve().parents[2] / "configs"
 
 
 class Settings(BaseSettings):
@@ -15,6 +20,12 @@ class Settings(BaseSettings):
 
     log_level: str = "info"
     log_file: str = ""
+
+    # Каталог конфигов (agent.yaml, security.yaml, pricing.yaml, prompts.yaml,
+    # prompt_fragments.yaml, error_messages.yaml, logging.yaml, prompts/).
+    # Пусто → ``configs/`` рядом с кодом. Нужен исследовательским прогонам:
+    # каждый экземпляр приложения поднимается со своим каталогом.
+    configs_dir: str = ""
 
     # Auth
     jwt_secret: str
@@ -57,6 +68,11 @@ class Settings(BaseSettings):
     # исследовательских прогонов — в configs/security.yaml, не здесь.
     llm_defense_enabled: bool = True
 
+    # Пишет полные входы каждой проверки SecurityGuard.check (JSONL) в файл по
+    # этому пути. Пусто → запись выключена. В рабочем развёртывании не
+    # задаётся: в файл попадают данные организации.
+    guard_input_log_path: str = ""
+
     # MCP encryption
     mcp_encryption_key: str = ""
 
@@ -80,6 +96,13 @@ class Settings(BaseSettings):
     llm_image_timeout_seconds: float = 120
     llm_title_timeout_seconds: float = 20
     mcp_timeout_seconds: int = 30
+    # Время, на которое MCPToolResolver кэширует список инструментов
+    # пользовательских MCP-серверов (на область user/project/thread).
+    mcp_tools_cache_ttl_seconds: int = Field(300, ge=0)
+    # Разрешает подключать MCP-серверы с локальными и внутренними адресами
+    # (SSRF-проверка url_validator пропускает приватные сети). В рабочем
+    # развёртывании остаётся false.
+    mcp_allow_private_urls: bool = False
 
     # Workspace (file layer, ADR-032) — two allowed roots for agent/REST path
     # resolution. Defaults are the container mount points (docker-compose);
@@ -129,6 +152,11 @@ class Settings(BaseSettings):
         "http://localhost:3000",
         "http://localhost:5173",
     ]
+
+    @property
+    def configs_path(self) -> Path:
+        """Эффективный каталог конфигов: ``CONFIGS_DIR`` или каталог по умолчанию."""
+        return Path(self.configs_dir) if self.configs_dir else DEFAULT_CONFIGS_DIR
 
     @property
     def langgraph_database_url(self) -> str:

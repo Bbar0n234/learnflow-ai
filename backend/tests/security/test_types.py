@@ -8,11 +8,13 @@ of truth, so a dedicated guard catches silent drift.
 from __future__ import annotations
 
 import pytest
+from app.agent.security.config import load_security_config
 from app.agent.security.types import (
     VERDICT_TO_LEVEL,
     Checkpoint,
     Direction,
     LLMExtraBody,
+    ProviderOptions,
     ReasoningOptions,
     Verdict,
     direction_of,
@@ -83,3 +85,49 @@ def test_extra_body_omits_empty_reasoning_options() -> None:
     body = LLMExtraBody(reasoning=ReasoningOptions(effort=None))
 
     assert body.as_dict() == {}
+
+
+@pytest.mark.unit
+def test_extra_body_emits_reasoning_token_ceiling() -> None:
+    body = LLMExtraBody(reasoning=ReasoningOptions(max_tokens=64, exclude=False))
+
+    assert body.as_dict() == {"reasoning": {"max_tokens": 64, "exclude": False}}
+
+
+@pytest.mark.unit
+def test_reasoning_options_reject_effort_together_with_max_tokens() -> None:
+    # OpenRouter answers 400 to both at once; fail at config load instead.
+    with pytest.raises(ValueError, match="effort or max_tokens"):
+        ReasoningOptions(effort="minimal", max_tokens=64)
+
+
+@pytest.mark.unit
+def test_extra_body_emits_provider_pin_with_require_parameters() -> None:
+    body = LLMExtraBody(provider=ProviderOptions(order=["parasail/fp8"]))
+
+    assert body.as_dict() == {
+        "provider": {
+            "order": ["parasail/fp8"],
+            "allow_fallbacks": False,
+            "require_parameters": True,
+        }
+    }
+
+
+@pytest.mark.unit
+def test_provider_options_require_at_least_one_provider() -> None:
+    with pytest.raises(ValueError):
+        ProviderOptions(order=[])
+
+
+@pytest.mark.unit
+def test_shipped_classifier_config_pins_provider_and_lowest_reasoning() -> None:
+    cfg = load_security_config().llm_classifier
+
+    assert cfg.model == "z-ai/glm-5.3-flash"
+    assert cfg.extra_body.reasoning is not None
+    assert cfg.extra_body.reasoning.effort == "minimal"
+    body = cfg.extra_body.as_dict()
+    assert body["provider"]["order"] == ["parasail/fp8"]
+    assert body["provider"]["require_parameters"] is True
+    assert body["provider"]["allow_fallbacks"] is False

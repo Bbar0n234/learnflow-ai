@@ -60,8 +60,12 @@ def mcp_no_redirect_client_factory(
     return httpx.AsyncClient(**kwargs)
 
 
-def validate_url(url: str) -> None:
+def validate_url(url: str, *, allow_private: bool = False) -> None:
     """Validate that the URL is not pointing to private/internal IPs (SSRF protection).
+
+    ``allow_private`` (``Settings.mcp_allow_private_urls``) skips the
+    private-network check: the host must still parse and resolve. Callers
+    pass it explicitly — there is no module-level switch.
 
     Raises:
         InvalidURLError (400): URL is syntactically invalid or hostname cannot be
@@ -78,6 +82,9 @@ def validate_url(url: str) -> None:
         addr_infos = socket.getaddrinfo(hostname, None)
     except socket.gaierror as e:
         raise InvalidURLError(f"Не удалось найти хост {hostname!r}") from e
+
+    if allow_private:
+        return
 
     for addr_info in addr_infos:
         ip_str = addr_info[4][0]

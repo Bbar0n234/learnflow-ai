@@ -58,6 +58,7 @@ def _build_mcp_service(request: Request, session: Any) -> McpServerService:
         guard=getattr(request.app.state, "security_guard", None),
         encryption=_get_encryption(request),
         mcp_timeout=request.app.state.settings.mcp_timeout_seconds,
+        allow_private_urls=request.app.state.settings.mcp_allow_private_urls,
     )
 
 
@@ -100,11 +101,16 @@ def _to_inherited(
 
 
 async def _test_connection(
-    url: str, transport: str, api_key: str | None, timeout: int
+    url: str,
+    transport: str,
+    api_key: str | None,
+    timeout: int,
+    *,
+    allow_private_urls: bool = False,
 ) -> TestConnectionResponse:
     """Test MCP server connection."""
     try:
-        validate_url(url)
+        validate_url(url, allow_private=allow_private_urls)
     except (InvalidURLError, SecurityPolicyViolationError) as e:
         # validate_url raises AppError subclasses (not ValueError): map the SSRF
         # / bad-URL rejection into the contract result instead of a 4xx.
@@ -251,6 +257,7 @@ async def test_user_server(
         server.transport,
         api_key,
         request.app.state.settings.mcp_timeout_seconds,
+        allow_private_urls=request.app.state.settings.mcp_allow_private_urls,
     )
 
 
@@ -371,6 +378,7 @@ async def test_project_server(
         server.transport,
         api_key,
         request.app.state.settings.mcp_timeout_seconds,
+        allow_private_urls=request.app.state.settings.mcp_allow_private_urls,
     )
 
 
@@ -527,6 +535,7 @@ async def test_thread_server(
         server.transport,
         api_key,
         request.app.state.settings.mcp_timeout_seconds,
+        allow_private_urls=request.app.state.settings.mcp_allow_private_urls,
     )
 
 

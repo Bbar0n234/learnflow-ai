@@ -1,9 +1,14 @@
 llm_classifier:
-  model: google/gemini-3.5-flash-lite
+  model: z-ai/glm-5.3-flash
   extra_body:
     reasoning:
       effort: minimal
       exclude: false
+    provider:
+      order:
+      - parasail/fp8
+      allow_fallbacks: false
+      require_parameters: true
   max_retries: 3
   temperature: 0.0
 checkpoints:

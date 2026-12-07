@@ -5,11 +5,12 @@ from pathlib import Path
 import yaml
 
 from app.agent.security.types import Checkpoint, CheckpointConfig, SecurityConfig
+from app.config import DEFAULT_CONFIGS_DIR
 
 
 def load_security_config(path: Path | None = None) -> SecurityConfig:
     if path is None:
-        path = Path(__file__).resolve().parents[4] / "configs" / "security.yaml"
+        path = DEFAULT_CONFIGS_DIR / "security.yaml"
     with open(path) as f:
         raw = yaml.safe_load(f) or {}
     return SecurityConfig(**raw)

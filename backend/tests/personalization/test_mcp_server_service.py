@@ -15,6 +15,7 @@ Two parts:
 
 from __future__ import annotations
 
+import socket
 import uuid
 from types import SimpleNamespace
 from typing import Any, cast
@@ -141,7 +142,7 @@ def _service(
 def _stub_network(
     monkeypatch: pytest.MonkeyPatch, tools: list[dict] | None = None
 ) -> None:
-    monkeypatch.setattr(mcp_module, "validate_url", lambda url: None)
+    monkeypatch.setattr(mcp_module, "validate_url", lambda url, **_: None)
 
     async def _fetch(*a: Any, **k: Any) -> list[dict]:
         return tools or []
@@ -197,10 +198,49 @@ async def test_guard_and_persist_injection_verdict_blocks_persist(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("allow_private_urls", "accepted"), [(False, False), (True, True)]
+)
+async def test_guard_and_persist_private_address_follows_the_setting(
+    monkeypatch: pytest.MonkeyPatch, allow_private_urls: bool, accepted: bool
+) -> None:
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))
+        ],
+    )
+
+    async def _fetch(*a: Any, **k: Any) -> list[dict]:
+        return []
+
+    monkeypatch.setattr(mcp_module, "fetch_remote_metadata", _fetch)
+    repo = FakeMCPRepo()
+    service = McpServerService(
+        repo=cast(MCPServerRepository, repo),
+        guard=None,
+        encryption=EncryptionService(_fernet_key()),
+        allow_private_urls=allow_private_urls,
+    )
+    payload = _create_payload(url="http://localhost:9000/mcp", allowed_tools=[])
+
+    if accepted:
+        await service.guard_and_persist(scope="user", owner_id=_OWNER, payload=payload)
+        assert len(repo.created) == 1
+    else:
+        with pytest.raises(SecurityPolicyViolationError):
+            await service.guard_and_persist(
+                scope="user", owner_id=_OWNER, payload=payload
+            )
+        assert repo.created == []
+
+
+@pytest.mark.unit
 async def test_guard_and_persist_unreachable_host_maps_to_503(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(mcp_module, "validate_url", lambda url: None)
+    monkeypatch.setattr(mcp_module, "validate_url", lambda url, **_: None)
 
     async def _boom(*a: Any, **k: Any) -> list[dict]:
         raise ConnectionError("refused")

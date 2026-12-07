@@ -14,6 +14,7 @@ import uuid
 from typing import Any
 
 import pytest
+from app.api.routes import mcp_servers as routes_module
 from app.models.user import User
 from app.repositories.mcp_server import MCPServerRepository
 from app.services import mcp_server as mcp_module
@@ -36,7 +37,7 @@ _VALID_CREATE = {
 @pytest.fixture
 def _offline_mcp(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub the network seam: URL passes SSRF, remote returns no tools."""
-    monkeypatch.setattr(mcp_module, "validate_url", lambda url: None)
+    monkeypatch.setattr(mcp_module, "validate_url", lambda url, **_: None)
 
     async def _fetch(*a: Any, **k: Any) -> list[dict]:
         return []
@@ -182,6 +183,52 @@ async def test_test_user_server_private_url_returns_success_false(
     body = resp.json()
     assert body["success"] is False
     assert body["error"]
+
+
+@pytest.mark.integration
+async def test_test_user_server_private_url_proceeds_when_allowed(
+    api_client: AsyncClient,
+    configured_app: FastAPI,
+    db_session: AsyncSession,
+    current_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With ``mcp_allow_private_urls`` on, a private address passes the SSRF
+    check and the endpoint goes on to connect (stubbed here) instead of
+    answering with the SSRF rejection."""
+    repo = MCPServerRepository(db_session)
+    server = await repo.create_user_server(
+        user_id=current_user.id,
+        name="local-stand",
+        transport="http",
+        url="http://stand.example.com",
+    )
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))
+        ],
+    )
+
+    class _Tool:
+        name = "ping"
+
+    class _Client:
+        def __init__(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+        async def get_tools(self, **_k: Any) -> list[_Tool]:
+            return [_Tool()]
+
+    monkeypatch.setattr(routes_module, "MultiServerMCPClient", _Client)
+    configured_app.state.settings.mcp_allow_private_urls = True
+
+    resp = await api_client.post(f"/api/users/me/mcp-servers/{server.id}/test")
+
+    assert resp.status_code == 200
+    assert resp.json()["success"] is True
+    assert resp.json()["tools"] == ["ping"]
 
 
 @pytest.mark.integration

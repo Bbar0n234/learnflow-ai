@@ -1,19 +1,18 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 import structlog
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
+from pydantic import BaseModel
 
 from app.agent.security.history_formatter import format_for_classifier
 from app.agent.security.types import (
     Checkpoint,
     CheckpointConfig,
-    ClassifierResult,
+    GuardHistory,
     SecurityConfig,
-    Verdict,
 )
 from app.infra.llm import extract_usage
 
@@ -26,6 +25,20 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 _VALID = {"CLEAN", "SUSPICIOUS", "INJECTION"}
+_VIOLATION_LABEL = "INJECTION"
+
+
+class ClassifierAnswer(BaseModel):
+    """A parsed classifier answer: the label, and whether it is a violation."""
+
+    label: str
+    violation: bool
+    reasoning: str | None = None
+    retries: int = 0
+
+
+class ClassifierUnparseableError(Exception):
+    """Every attempt returned an answer the classifier could not parse."""
 
 
 class LLMClassifier:
@@ -47,15 +60,15 @@ class LLMClassifier:
         self,
         content: str,
         checkpoint: Checkpoint,
-        history: Sequence[BaseMessage] | None = None,
+        history: GuardHistory | None = None,
         *,
         observation: ObservationHandle | None = None,
-    ) -> ClassifierResult:
+    ) -> ClassifierAnswer:
         cfg = self._checkpoint_configs.get(checkpoint) or CheckpointConfig()
 
         history_section = ""
-        if history:
-            history_section = format_for_classifier(history, "")
+        if history is not None:
+            history_section = format_for_classifier(history)
 
         specifics_section = cfg.specifics or ""
 
@@ -110,8 +123,9 @@ class LLMClassifier:
                 )
 
             if raw in _VALID:
-                return ClassifierResult(
-                    verdict=Verdict(raw),
+                return ClassifierAnswer(
+                    label=raw,
+                    violation=raw == _VIOLATION_LABEL,
                     reasoning=reasoning,
                     retries=attempt,
                 )
@@ -123,13 +137,10 @@ class LLMClassifier:
             )
 
         logger.warning(
-            "classifier retries exhausted, degrading to CLEAN",
+            "classifier retries exhausted",
             checkpoint=checkpoint.value,
             last_raw=(last_raw or "")[:100],
         )
-        return ClassifierResult(
-            verdict=Verdict.CLEAN,
-            reasoning=None,
-            retries=classifier_cfg.max_retries,
-            degraded=True,
+        raise ClassifierUnparseableError(
+            f"no parseable answer in {classifier_cfg.max_retries} attempts"
         )

@@ -1,6 +1,6 @@
-"""Verdict/Checkpoint type tables — the two layers that must not be conflated.
+"""Decision/Checkpoint type tables — the two layers that must not be conflated.
 
-``VERDICT_TO_LEVEL`` is the Langfuse *observability* level (not block/redact);
+``observation_level`` is the Langfuse *observability* level (not the decision);
 ``direction_of`` maps a checkpoint to inbound/outbound. Both are single sources
 of truth, so a dedicated guard catches silent drift.
 """
@@ -9,31 +9,40 @@ from __future__ import annotations
 
 import pytest
 from app.agent.security.config import load_security_config
+from app.agent.security.observer import observation_level
 from app.agent.security.types import (
-    VERDICT_TO_LEVEL,
+    DECIDED_BY_CLASSIFIER,
+    DECIDED_BY_FAIL_MODE,
     Checkpoint,
+    Decision,
     Direction,
+    GuardResult,
     LLMExtraBody,
     ProviderOptions,
     ReasoningOptions,
-    Verdict,
     direction_of,
 )
 
 
 @pytest.mark.unit
-def test_verdict_to_level_is_the_observability_mapping() -> None:
-    # Observability level, NOT the action layer (which gates on INJECTION only).
-    assert VERDICT_TO_LEVEL == {
-        Verdict.CLEAN: "DEFAULT",
-        Verdict.SUSPICIOUS: "WARNING",
-        Verdict.INJECTION: "ERROR",
-    }
+@pytest.mark.parametrize(
+    ("decision", "decided_by", "expected"),
+    [
+        (Decision.PASS, DECIDED_BY_CLASSIFIER, "DEFAULT"),
+        (Decision.BLOCK, DECIDED_BY_CLASSIFIER, "WARNING"),
+        (Decision.PASS, DECIDED_BY_FAIL_MODE, "ERROR"),
+        (Decision.BLOCK, DECIDED_BY_FAIL_MODE, "ERROR"),
+    ],
+)
+def test_observation_level_is_the_observability_mapping(
+    decision: Decision, decided_by: str, expected: str
+) -> None:
+    # Observability level, NOT the decision itself.
+    result = GuardResult(
+        decision=decision, decided_by=decided_by, checkpoint=Checkpoint.TOOL_RESULT
+    )
 
-
-@pytest.mark.unit
-def test_verdict_to_level_covers_every_verdict() -> None:
-    assert set(VERDICT_TO_LEVEL) == set(Verdict)
+    assert observation_level(result) == expected
 
 
 @pytest.mark.unit
@@ -43,6 +52,7 @@ def test_verdict_to_level_covers_every_verdict() -> None:
         (Checkpoint.TOOL_RESULT, Direction.INBOUND),
         (Checkpoint.MCP_METADATA, Direction.INBOUND),
         (Checkpoint.TOOL_CALL_ARG, Direction.OUTBOUND),
+        (Checkpoint.STATE_CHANGE, Direction.OUTBOUND),
     ],
 )
 def test_direction_of_maps_each_checkpoint(

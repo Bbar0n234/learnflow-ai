@@ -35,9 +35,21 @@ from langchain_core.runnables import Runnable
 from langgraph.config import get_config
 from siem_contracts import AGENT_GUARD_DEGRADED
 
-from app.agent.security.detectors.unicode import sanitize_invisible_chars
+from app.agent.security.detectors.unicode import (
+    INVISIBLE_CHARS_SIGNAL,
+    invisible_codepoints,
+    sanitize_invisible_chars,
+)
 from app.agent.security.guard import SecurityGuard
-from app.agent.security.types import Checkpoint, DetectionLayer, GuardResult, Verdict
+from app.agent.security.types import (
+    DECIDED_BY_FAIL_MODE,
+    CheckedCall,
+    Checkpoint,
+    Decision,
+    GuardResult,
+    SignalContext,
+    deny_signal,
+)
 
 logger = structlog.get_logger()
 
@@ -95,8 +107,8 @@ def _log_guard_degraded(event: str, *, reason: str, **details: Any) -> None:
         severity="critical",
         metadata={
             "checkpoint": Checkpoint.TOOL_RESULT.value,
-            "detection_layer": DetectionLayer.GRACEFUL_DEGRADATION.value,
-            "verdict": "clean",
+            "decision": Decision.PASS.value,
+            "decided_by": DECIDED_BY_FAIL_MODE,
             "reason": reason,
             **details,
         },
@@ -124,13 +136,13 @@ def _state_messages(state: Any) -> list[Any] | None:
 def _is_sanitizable_unicode_hit(message: ToolMessage, result: GuardResult) -> bool:
     """Whether this hit is answered by sanitizing rather than by redacting.
 
-    Three conditions, all necessary: the Unicode layer is what fired (every
-    other detector, and the classifier, keep the stub), the result came from a
+    Three conditions, all necessary: the invisible-chars signal is what fired
+    (the classifier keeps the stub), the result came from a
     tool that runs untrusted programs, and its content is plain text — a
     non-``str`` content is a block shape this must not rewrite into a string.
     """
     return (
-        result.detection_layer == DetectionLayer.UNICODE
+        result.decided_by == deny_signal(INVISIBLE_CHARS_SIGNAL)
         and message.name in _INVISIBLE_CHAR_SANITIZED_TOOLS
         and isinstance(message.content, str)
     )
@@ -140,64 +152,61 @@ async def guard_tool_result(
     message: ToolMessage,
     guard: SecurityGuard,
     tool_result_stub: str,
-    history: list[Any],
 ) -> ToolMessage:
     """Check one tool result; return it, its sanitized copy, or its redacted stub.
 
     One result, one classifier call — the unit of the check is a single tool
     call, so a result can neither be skipped (there is no batch to fall out of)
-    nor judged twice. ``history`` is the conversation as the calling node
-    received it, offered to the classifier as context; an empty one is a
-    degraded check, never a skipped one.
+    nor judged twice. The teacher's history is not part of this check: the
+    question here is whether the text addresses the agent, not what was asked.
 
     *Invisible-char sanitizing.* A Unicode hit on the output of a tool in
     ``_INVISIBLE_CHAR_SANITIZED_TOOLS`` is answered by deleting the offending
     codepoints and letting the (now harmless) text through — no stub. The hit is still logged as a security event by the guard
     itself, codepoints included; only the *reaction* differs. The sanitized
-    text is then re-checked: the first check short-circuited at the Unicode
-    layer, so nothing past it has judged this buffer — a payload must not buy
-    itself a pass on the fragment detector and the classifier by carrying a BOM.
+    text is then re-checked: the first check short-circuited at the signal, so
+    nothing past it has judged this buffer — a payload must not buy itself a
+    pass on the classifier by carrying a BOM.
     """
     content = (
         message.content if isinstance(message.content, str) else str(message.content)
     )
+    signal_context = SignalContext(
+        call=CheckedCall(tool=message.name or "", tool_call_id=message.tool_call_id)
+    )
     result = await guard.check(
         content,
         Checkpoint.TOOL_RESULT,
-        history=history,
+        history=None,
+        signal_context=signal_context,
     )
 
-    if result.verdict == Verdict.INJECTION and _is_sanitizable_unicode_hit(
+    if result.decision == Decision.BLOCK and _is_sanitizable_unicode_hit(
         message, result
     ):
+        codepoints = invisible_codepoints(content)
         content = sanitize_invisible_chars(content)
         logger.warning(
             "tool_result invisible chars sanitized",
             tool=message.name,
-            codepoints=(result.details or {}).get("codepoints"),
+            codepoints=codepoints[:20],
         )
         result = await guard.check(
             content,
             Checkpoint.TOOL_RESULT,
-            history=history,
+            history=None,
+            signal_context=signal_context,
         )
-        if result.verdict != Verdict.INJECTION:
+        if result.decision != Decision.BLOCK:
             return message.model_copy(update={"content": content})
 
-    if result.verdict != Verdict.INJECTION:
+    if result.decision != Decision.BLOCK:
         return message
 
     logger.warning(
         "tool_result injection blocked",
-        security_event=True,
-        checkpoint=Checkpoint.TOOL_RESULT.value,
-        verdict=Verdict.INJECTION.value,
-        metadata={
-            "detection_layer": (
-                result.detection_layer.value if result.detection_layer else None
-            ),
-            "tool": message.name,
-        },
+        decided_by=result.decided_by,
+        tool=message.name,
     )
     # The redacted message *replaces* the raw one rather than being appended
     # next to it — the poisoned text never enters the state at all. ``id`` is
@@ -283,7 +292,6 @@ async def _run_and_check(
     config: Any,
     *,
     guard: SecurityGuard | None,
-    history: list[Any],
     tool_result_stub: str,
     on_result: Callable[[ToolMessage], None] | None,
 ) -> Any:
@@ -315,7 +323,7 @@ async def _run_and_check(
             checked.append(message)
             continue
         if guard is not None:
-            message = await guard_tool_result(message, guard, tool_result_stub, history)
+            message = await guard_tool_result(message, guard, tool_result_stub)
         checked.append(message)
         if on_result is not None:
             # Reported only here, after the check and before this coroutine
@@ -374,8 +382,8 @@ async def execute_tools_guarded(
     if history is None:
         # A state the conversation cannot be read out of (a Pydantic or
         # dataclass state schema without ``messages``). Every result is still
-        # checked — one by one, as always — but the classifier works without
-        # context, which is a degradation and is reported as one.
+        # checked, but the batch cannot be split per call, which is a
+        # degradation and is reported as one.
         if guard is not None:
             _log_guard_degraded(
                 "tool_result guard degraded: state history unreadable",
@@ -389,7 +397,6 @@ async def execute_tools_guarded(
         tool_node,
         config=config,
         guard=guard,
-        history=history,
         tool_result_stub=tool_result_stub,
         on_result=on_result,
     )

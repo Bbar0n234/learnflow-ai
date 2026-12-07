@@ -58,28 +58,27 @@ def _ensure_score_config(langfuse: Langfuse) -> None:
 
 
 def ensure_security_score_config(*, enabled: bool) -> None:
-    """Idempotently create security_verdict score config (CATEGORICAL)."""
+    """Idempotently create the security_decision score config (CATEGORICAL)."""
     if not enabled:
         return
 
     langfuse = get_client()
     configs = langfuse.api.score_configs.get(limit=100)
     exists = any(
-        c.name == "security_verdict" and c.data_type == "CATEGORICAL"
+        c.name == "security_decision" and c.data_type == "CATEGORICAL"
         for c in configs.data
     )
     if not exists:
         langfuse.api.score_configs.create(
-            name="security_verdict",
+            name="security_decision",
             data_type="CATEGORICAL",
-            description="Security guard verdict (CLEAN, SUSPICIOUS, INJECTION)",
+            description="Security guard decision (PASS, BLOCK)",
             categories=[
-                {"label": "CLEAN", "value": 0},
-                {"label": "SUSPICIOUS", "value": 1},
-                {"label": "INJECTION", "value": 2},
+                {"label": "PASS", "value": 0},
+                {"label": "BLOCK", "value": 1},
             ],
         )
-        logger.info("langfuse score config created", name="security_verdict")
+        logger.info("langfuse score config created", name="security_decision")
 
 
 def ensure_model_definitions(

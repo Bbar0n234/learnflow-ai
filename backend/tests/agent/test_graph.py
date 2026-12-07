@@ -6,9 +6,9 @@ test pattern: fresh checkpointer per test). We assert observable behavior — th
 message list a turn produces, the routing taken, the redaction applied — through
 the public ``ainvoke``/``astream``/``aget_state`` surface, never private nodes.
 
-Guard branches use stub guards returning a chosen ``Verdict`` per checkpoint:
-the test proves *our code reacts* to the verdict (redaction, pass-through), not
-the quality of the verdict (that is eval, see testing.md § Граница unit / eval).
+Guard branches use stub guards returning a chosen ``Decision`` per checkpoint:
+the test proves *our code reacts* to the decision (redaction, pass-through), not
+the quality of the decision (that is eval, see testing.md § Граница unit / eval).
 """
 
 from __future__ import annotations
@@ -23,10 +23,9 @@ from app.agent.config import AgentConfig, ContextConfig
 from app.agent.graph import AgentContext, _reduce_context
 from app.agent.security.types import (
     Checkpoint,
-    Direction,
+    Decision,
     GuardResult,
     SecurityMessages,
-    Verdict,
 )
 from langchain_core.messages import (
     AIMessage,
@@ -91,14 +90,14 @@ async def slow_tool(text: str) -> str:
 
 
 class _SelectiveGuard:
-    """Stub guard returning a per-checkpoint verdict; records the checkpoints seen.
+    """Stub guard returning a per-checkpoint decision; records the checkpoints seen.
 
     Lets a test allow tool-call args through (CLEAN) while flagging the tool
     result (INJECTION), isolating the TOOL_RESULT redaction branch.
     """
 
-    def __init__(self, verdicts: dict[Checkpoint, Verdict]) -> None:
-        self._verdicts = verdicts
+    def __init__(self, decisions: dict[Checkpoint, Decision]) -> None:
+        self._decisions = decisions
         self.checkpoints: list[Checkpoint] = []
 
     async def check(
@@ -106,9 +105,9 @@ class _SelectiveGuard:
     ) -> GuardResult:
         self.checkpoints.append(checkpoint)
         return GuardResult(
-            verdict=self._verdicts.get(checkpoint, Verdict.CLEAN),
+            decision=self._decisions.get(checkpoint, Decision.PASS),
+            decided_by="classifier",
             checkpoint=checkpoint,
-            direction=Direction.INBOUND,
         )
 
 
@@ -266,7 +265,7 @@ async def test_guard_injection_on_tool_result_redacts_tool_message(
             AIMessage(content="final"),
         ]
     )
-    guard = _SelectiveGuard({Checkpoint.TOOL_RESULT: Verdict.INJECTION})
+    guard = _SelectiveGuard({Checkpoint.TOOL_RESULT: Decision.BLOCK})
     graph = build_compiled_graph(model, tools=[echo], security_guard=guard)
 
     out = await graph.ainvoke(
@@ -535,7 +534,7 @@ async def test_a_domain_event_survives_a_tools_node_whose_guard_is_armed(
             AIMessage(content="done"),
         ]
     )
-    guard = _SelectiveGuard({Checkpoint.TOOL_RESULT: Verdict.INJECTION})
+    guard = _SelectiveGuard({Checkpoint.TOOL_RESULT: Decision.BLOCK})
     graph = build_compiled_graph(model, tools=[writes_memory], security_guard=guard)
 
     custom: list[Any] = []
@@ -594,7 +593,7 @@ async def test_poisoned_tool_result_never_reaches_the_wire_or_the_checkpoint(
             AIMessage(content="final"),
         ]
     )
-    guard = _SelectiveGuard({Checkpoint.TOOL_RESULT: Verdict.INJECTION})
+    guard = _SelectiveGuard({Checkpoint.TOOL_RESULT: Decision.BLOCK})
     graph = build_compiled_graph(model, tools=[poisoned], security_guard=guard)
 
     reported: list[str] = []

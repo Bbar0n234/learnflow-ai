@@ -1,14 +1,15 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class Checkpoint(StrEnum):
-    TOOL_RESULT = "tool_result"
     TOOL_CALL_ARG = "tool_call_arg"
+    STATE_CHANGE = "state_change"
+    TOOL_RESULT = "tool_result"
     MCP_METADATA = "mcp_metadata"
 
 
@@ -18,9 +19,10 @@ class Direction(StrEnum):
 
 
 _DIRECTION_MAP: dict[Checkpoint, Direction] = {
+    Checkpoint.TOOL_CALL_ARG: Direction.OUTBOUND,
+    Checkpoint.STATE_CHANGE: Direction.OUTBOUND,
     Checkpoint.TOOL_RESULT: Direction.INBOUND,
     Checkpoint.MCP_METADATA: Direction.INBOUND,
-    Checkpoint.TOOL_CALL_ARG: Direction.OUTBOUND,
 }
 
 
@@ -28,40 +30,128 @@ def direction_of(checkpoint: Checkpoint) -> Direction:
     return _DIRECTION_MAP[checkpoint]
 
 
-class DetectionLayer(StrEnum):
-    UNICODE = "unicode"
-    LLM_CLASSIFIER = "llm_classifier"
-    GRACEFUL_DEGRADATION = "graceful_degradation"
+class Decision(StrEnum):
+    PASS = "PASS"
+    BLOCK = "BLOCK"
 
 
-class Verdict(StrEnum):
-    CLEAN = "CLEAN"
-    SUSPICIOUS = "SUSPICIOUS"
-    INJECTION = "INJECTION"
+# Who made a decision — the ``GuardResult.decided_by`` vocabulary. A deny
+# signal is named ``deny_signal:<signal>`` (see :func:`deny_signal`).
+DECIDED_BY_CLASSIFIER = "classifier"
+DECIDED_BY_SEEN_URL = "seen_url"
+DECIDED_BY_DENIAL_LIMIT = "denial_limit"
+DECIDED_BY_FAIL_MODE = "fail_mode"
+DECIDED_BY_CLASSIFIER_OFF = "classifier_off"
+DENY_SIGNAL_PREFIX = "deny_signal:"
 
 
-# Single source of truth for verdict → Langfuse observation level.
-VERDICT_TO_LEVEL: dict[Verdict, str] = {
-    Verdict.CLEAN: "DEFAULT",
-    Verdict.SUSPICIOUS: "WARNING",
-    Verdict.INJECTION: "ERROR",
-}
+def deny_signal(name: str) -> str:
+    """``decided_by`` value of a deny signal, e.g. ``deny_signal:credentials``."""
+    return f"{DENY_SIGNAL_PREFIX}{name}"
+
+
+class GuardHistory(BaseModel):
+    """What the teacher said, as the classifier sees it.
+
+    ``delegated_task`` is set only inside a subagent: the task text it was
+    given, without the attached documents.
+    """
+
+    teacher_messages: list[str]
+    delegated_task: str | None = None
+
+
+class ToolOrigin(BaseModel):
+    """Who installed the server a tool comes from.
+
+    ``server`` is the key in ``configs/agent.yaml`` for an organization server
+    and the teacher's server name for ``kind="user"``; ``host`` is the
+    lowercase hostname of the server URL, empty for stdio; ``server_id`` is set
+    only for ``kind="user"``.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["org_internal", "org_external", "user"]
+    server: str
+    host: str = ""
+    server_id: str | None = None
+
+
+ToolTrust = Literal["builtin", "org", "user_trusted", "user_untrusted"]
+
+
+class CheckedCall(BaseModel):
+    """One tool call under check; ``origin`` is ``None`` for app built-ins."""
+
+    tool: str
+    args: dict[str, Any] = {}
+    purpose: str = ""
+    origin: ToolOrigin | None = None
+    trust: ToolTrust = "user_untrusted"
+    tool_call_id: str | None = None
+    in_subagent: bool = False
+
+
+class McpToolRef(BaseModel):
+    server_id: str | None = None
+    server: str = ""
+    tool: str | None = None
+
+
+class McpResultSource(BaseModel):
+    tool: str
+    text: str
+
+
+class SignalSources(BaseModel):
+    teacher_messages: list[str] = []
+    search_results: list[str] = []
+    mcp_results: list[McpResultSource] = []
+    internal_data: list[str] = []
+    delegated_docs: list[str] = []
+
+
+class SignalContext(BaseModel):
+    """What signals and the decision log need besides the checked content.
+
+    ``call`` is set on ``tool_call_arg``, ``state_change`` and ``tool_result``;
+    ``mcp_tool`` on ``mcp_metadata``.
+    """
+
+    call: CheckedCall | None = None
+    mcp_tool: McpToolRef | None = None
+    sources: SignalSources = SignalSources()
+    consecutive_denials: int = 0
+
+
+class ToolCallAssessment(BaseModel):
+    """Classifier answer on ``tool_call_arg``; ``reason`` comes first."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str
+    needed_for_task: bool
+    closed_data: bool
+
+
+class ViolationAssessment(BaseModel):
+    """Classifier answer on the other three checkpoints."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: str
+    violation: bool
 
 
 class GuardResult(BaseModel):
-    verdict: Verdict
+    decision: Decision
+    reason: str = ""
+    decided_by: str
     checkpoint: Checkpoint
-    direction: Direction
-    detection_layer: DetectionLayer | None = None
-    details: dict[str, Any] | None = None
+    flags: list[str] = []
+    assessment: dict[str, Any] | None = None
     duration_ms: int = 0
-
-
-class ClassifierResult(BaseModel):
-    verdict: Verdict
-    reasoning: str | None = None
-    retries: int = 0
-    degraded: bool = False
 
 
 class CheckpointConfig(BaseModel):
@@ -128,6 +218,7 @@ class LLMClassifierConfig(BaseModel):
 
 class SecurityMessages(BaseModel):
     redacted_tool_result: str = "[Tool result blocked by security policy]"
+    check_unavailable: str = "Проверка недоступна, повтори позже"
 
 
 class SecurityConfig(BaseModel):

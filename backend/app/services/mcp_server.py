@@ -18,7 +18,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import SSEConnection, StreamableHttpConnection
 
 from app.agent.security.guard import SecurityGuard
-from app.agent.security.types import Checkpoint, Verdict
+from app.agent.security.types import Checkpoint, Decision
 from app.api.schemas.mcp_servers import MCPServerCreate, MCPServerUpdate
 from app.repositories.mcp_server import MCPServerRepository
 from app.services.encryption import EncryptionService
@@ -318,25 +318,17 @@ class McpServerService:
                 "scope": f"mcp.{scope}",
             },
         )
-        if result.verdict == Verdict.INJECTION:
+        if result.decision == Decision.BLOCK:
             logger.warning(
                 "mcp metadata injection blocked",
                 security_event=True,
                 checkpoint=Checkpoint.MCP_METADATA.value,
-                verdict=Verdict.INJECTION.value,
+                decision=result.decision.value,
                 user_id=str(owner_id),
                 scope=scope,
-                detection_layer=(
-                    result.detection_layer.value if result.detection_layer else None
-                ),
+                decided_by=result.decided_by,
             )
-            raise SecurityPolicyViolationError(
-                reason=(
-                    result.detection_layer.value
-                    if result.detection_layer
-                    else "mcp_metadata"
-                )
-            )
+            raise SecurityPolicyViolationError(reason=result.decided_by)
 
     @staticmethod
     def _needs_revalidation(server: Any, payload: MCPServerUpdate) -> bool:

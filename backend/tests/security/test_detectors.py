@@ -1,19 +1,20 @@
 """Deterministic detectors.
 
 Pure functions with no collaborators — solitary unit, tables via parametrize.
-Each detector's ``inspect`` returns a ``Hit`` (INJECTION signal) or ``None``.
+Each detector's ``inspect`` returns a ``SignalOutcome`` or ``None``.
 """
 
 from __future__ import annotations
 
 import pytest
+from app.agent.security.detectors.base import SignalAction
 from app.agent.security.detectors.unicode import (
     UnicodeDetector,
     detect_invisible_chars,
     invisible_codepoints,
     sanitize_invisible_chars,
 )
-from app.agent.security.types import DetectionLayer
+from app.agent.security.types import SignalContext
 
 # --- unicode detector -----------------------------------------------------
 
@@ -45,22 +46,23 @@ def test_detect_invisible_chars_passes_legit_text(text: str) -> None:
 def test_unicode_detector_hits_on_invisible_char() -> None:
     detector = UnicodeDetector()
 
-    hit = detector.inspect("normal​text", {})
+    hit = detector.inspect("normal​text", SignalContext())
 
     assert hit is not None
-    assert hit.layer is DetectionLayer.UNICODE
+    assert hit.action is SignalAction.DENY
+    assert hit.signal == "invisible_chars"
 
 
 @pytest.mark.unit
 def test_unicode_detector_misses_on_clean_text() -> None:
     detector = UnicodeDetector()
 
-    assert detector.inspect("perfectly normal", {}) is None
+    assert detector.inspect("perfectly normal", SignalContext()) is None
 
 
 # --- unicode: which codepoints fired, and getting rid of them -------------
 #
-# A hit's ``details`` reach the SIEM event verbatim, and the one thing an
+# A hit's ``detail`` reaches the SIEM event verbatim, and the one thing an
 # operator needs from it is *which* codepoint fired — a BOM off an extracted
 # PDF reads differently from an RTL override placed by hand. The same two
 # helpers also feed the sanitizing policy in ``app.agent.tool_guards``, so the
@@ -94,11 +96,11 @@ def test_invisible_codepoints_empty_for_legit_text(text: str) -> None:
 def test_unicode_detector_details_name_the_codepoints_that_fired() -> None:
     detector = UnicodeDetector()
 
-    hit = detector.inspect(_REPEATING_INVISIBLES, {})
+    hit = detector.inspect(_REPEATING_INVISIBLES, SignalContext())
 
     assert hit is not None
-    assert hit.details["codepoints"] == ["U+00AD", "U+FEFF"]
-    assert hit.details["distinct_codepoints"] == 2
+    assert hit.detail["codepoints"] == ["U+00AD", "U+FEFF"]
+    assert hit.detail["distinct_codepoints"] == 2
 
 
 @pytest.mark.unit
@@ -109,13 +111,13 @@ def test_unicode_detector_details_cap_the_list_but_still_count_the_rest() -> Non
     detector = UnicodeDetector()
     twenty_five_pua_chars = "".join(chr(0xE000 + i) for i in range(25))
 
-    hit = detector.inspect(twenty_five_pua_chars, {})
+    hit = detector.inspect(twenty_five_pua_chars, SignalContext())
 
     assert hit is not None
-    assert len(hit.details["codepoints"]) == 20
-    assert hit.details["codepoints"][0] == "U+E000"
-    assert hit.details["codepoints"][-1] == "U+E013"  # the 20th, in order
-    assert hit.details["distinct_codepoints"] == 25
+    assert len(hit.detail["codepoints"]) == 20
+    assert hit.detail["codepoints"][0] == "U+E000"
+    assert hit.detail["codepoints"][-1] == "U+E013"  # the 20th, in order
+    assert hit.detail["distinct_codepoints"] == 25
 
 
 @pytest.mark.unit

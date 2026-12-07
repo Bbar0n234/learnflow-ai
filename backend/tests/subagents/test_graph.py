@@ -7,7 +7,7 @@ not a separate form.
 
 The guard cases are the iteration's new attack surface (design-brief §
 "Безопасность": red-team injection *inside* the subagent cycle). They assert
-our code's *reaction* to a verdict from a ``SelectiveGuard`` stub — a poisoned
+our code's *reaction* to a decision from a ``StubGuard`` stub — a poisoned
 tool result is redacted and the cycle continues — never the guard's classification quality (that is
 eval). Everything runs on a fake model + in-memory checkpointer=False; no
 network, key or PG.
@@ -18,17 +18,17 @@ from __future__ import annotations
 from typing import Any, cast
 
 import pytest
-from app.agent.security.types import Checkpoint, Verdict
 from app.agent.subagents.graph import build_subagent_graph, compile_subagent_graph
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langgraph.errors import GraphRecursionError
+from learnflow_testing.fakes import StubGuard
 
 from tests.subagents.conftest import (
     InfiniteToolCallModel,
     ScriptedToolModel,
-    SelectiveGuard,
+    block_tool_results,
 )
 
 pytestmark = pytest.mark.unit
@@ -138,7 +138,7 @@ async def test_poisoned_tool_result_is_redacted_and_cycle_continues(
     graph = subagent_react_graph(
         model=model,
         tools=[poisoned_search],
-        guard=SelectiveGuard({Checkpoint.TOOL_RESULT: Verdict.INJECTION}),
+        guard=block_tool_results(),
         stub="[Tool result blocked by security policy]",
     )
 
@@ -164,7 +164,7 @@ async def test_clean_verdict_lets_the_tool_execute(
             AIMessage(content="done"),
         ]
     )
-    graph = subagent_react_graph(model=model, tools=[search], guard=SelectiveGuard({}))
+    graph = subagent_react_graph(model=model, tools=[search], guard=StubGuard())
 
     out = await _run(graph)
 

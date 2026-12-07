@@ -24,7 +24,7 @@ from learnflow_testing.factories import ProjectFactory
 from learnflow_testing.fakes import StubGuard
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.security.types import DetectionLayer, Verdict  # isort: skip
+from app.agent.security.types import Decision  # isort: skip
 
 _VALID_CREATE = {
     "name": "weather",
@@ -122,15 +122,15 @@ async def test_create_user_server_injection_returns_422_problem_json(
     current_user: User,
     _offline_mcp: None,
 ) -> None:
-    """A guard injection verdict on the metadata blob blocks the create.
+    """A guard BLOCK decision on the metadata blob blocks the create.
 
     The metadata guard runs on the assembled name/url/tools blob after the
-    remote fetch; an INJECTION verdict must surface as a 422 problem+json with
-    the detection layer as ``reason``, persist nothing, and leave the tool
+    remote fetch; a BLOCK decision must surface as a 422 problem+json with
+    ``decided_by`` as ``reason``, persist nothing, and leave the tool
     cache untouched (no invalidation on a rejected write).
     """
     configured_app.state.security_guard = StubGuard(
-        Verdict.INJECTION, detection_layer=DetectionLayer.LLM_CLASSIFIER
+        Decision.BLOCK, decided_by="classifier"
     )
 
     resp = await api_client.post("/api/users/me/mcp-servers", json=_VALID_CREATE)
@@ -139,7 +139,7 @@ async def test_create_user_server_injection_returns_422_problem_json(
     assert resp.headers["content-type"].startswith("application/problem+json")
     body = resp.json()
     assert body["type"] == "urn:learnflow:security-policy-violation"
-    assert body["reason"] == "llm_classifier"
+    assert body["reason"] == "classifier"
     # Rejected create persists nothing and never fires cache invalidation.
     listed = await api_client.get("/api/users/me/mcp-servers")
     assert listed.json()["total"] == 0

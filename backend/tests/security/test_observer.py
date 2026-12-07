@@ -13,18 +13,19 @@ from typing import Any
 import pytest
 from app.agent.security.observer import GuardObserver, ObservationHandle
 from app.agent.security.types import (
+    DECIDED_BY_CLASSIFIER,
+    DECIDED_BY_FAIL_MODE,
     Checkpoint,
-    DetectionLayer,
-    Direction,
+    Decision,
     GuardResult,
-    Verdict,
+    deny_signal,
 )
 
 
 class _SpyObservation:
     """Duck-typed stand-in for a Langfuse observation: records update/score calls.
 
-    We assert the *payload our code builds* (verdict, level, blocked flag) — not
+    We assert the *payload our code builds* (decision, level, blocked flag) — not
     Langfuse wire behavior — by handing this spy to ``ObservationHandle`` directly
     in place of a real observation.
     """
@@ -69,9 +70,9 @@ async def test_observe_without_client_finalize_does_not_raise() -> None:
     observer = GuardObserver(enabled=False)
 
     result = GuardResult(
-        verdict=Verdict.INJECTION,
+        decision=Decision.BLOCK,
+        decided_by=DECIDED_BY_CLASSIFIER,
         checkpoint=Checkpoint.TOOL_RESULT,
-        direction=Direction.INBOUND,
     )
 
     async with observer.observe(Checkpoint.TOOL_RESULT, "content") as handle:
@@ -80,17 +81,15 @@ async def test_observe_without_client_finalize_does_not_raise() -> None:
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(
-    "verdict", [Verdict.CLEAN, Verdict.SUSPICIOUS, Verdict.INJECTION]
-)
+@pytest.mark.parametrize("decision", [Decision.PASS, Decision.BLOCK])
 def test_observation_handle_finalize_is_noop_without_observations(
-    verdict: Verdict,
+    decision: Decision,
 ) -> None:
     handle = ObservationHandle(None, root_obs=None)
     result = GuardResult(
-        verdict=verdict,
+        decision=decision,
+        decided_by=DECIDED_BY_CLASSIFIER,
         checkpoint=Checkpoint.TOOL_CALL_ARG,
-        direction=Direction.OUTBOUND,
     )
 
     # No-op: nothing to assert beyond "does not raise" — fail-safe contract.
@@ -113,9 +112,9 @@ def test_finalize_swallows_observation_errors() -> None:
     # the suppress blocks entirely, so we use a live raising one to reach them.
     handle = ObservationHandle(_RaisingObservation(), root_obs=_RaisingObservation())
     result = GuardResult(
-        verdict=Verdict.INJECTION,
+        decision=Decision.BLOCK,
+        decided_by=DECIDED_BY_CLASSIFIER,
         checkpoint=Checkpoint.TOOL_CALL_ARG,
-        direction=Direction.OUTBOUND,
     )
 
     # Returns normally despite update()/score_trace() raising underneath.
@@ -133,81 +132,79 @@ def test_generation_methods_swallow_observation_errors() -> None:
     handle._close_generation(error=True)
 
 
-# --- finalize: the payload our code builds over a verdict ------------------
+# --- finalize: the payload our code builds over a decision -----------------
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("verdict", "expected_level"),
+    ("decision", "decided_by", "expected_level"),
     [
-        (Verdict.CLEAN, "DEFAULT"),
-        (Verdict.SUSPICIOUS, "WARNING"),
-        (Verdict.INJECTION, "ERROR"),
+        (Decision.PASS, DECIDED_BY_CLASSIFIER, "DEFAULT"),
+        (Decision.BLOCK, DECIDED_BY_CLASSIFIER, "WARNING"),
+        (Decision.PASS, DECIDED_BY_FAIL_MODE, "ERROR"),
     ],
 )
-def test_finalize_sets_guard_observation_level_per_verdict(
-    verdict: Verdict, expected_level: str
+def test_finalize_sets_guard_observation_level_per_decision(
+    decision: Decision, decided_by: str, expected_level: str
 ) -> None:
     guard_obs = _SpyObservation()
     handle = ObservationHandle(guard_obs, root_obs=None)
     result = GuardResult(
-        verdict=verdict,
+        decision=decision,
+        decided_by=decided_by,
         checkpoint=Checkpoint.TOOL_RESULT,
-        direction=Direction.INBOUND,
     )
 
     handle.finalize(result)
 
     assert len(guard_obs.update_calls) == 1
     call = guard_obs.update_calls[0]
-    # Observability level mirrors VERDICT_TO_LEVEL, not the block/redact decision.
+    # Observability level, not the decision itself.
     assert call["level"] == expected_level
-    assert call["output"]["verdict"] == verdict.value
+    assert call["output"]["decision"] == decision.value
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("verdict", "blocked"),
+    ("decision", "blocked"),
     [
-        (Verdict.CLEAN, False),
-        (Verdict.SUSPICIOUS, False),
-        (Verdict.INJECTION, True),
+        (Decision.PASS, False),
+        (Decision.BLOCK, True),
     ],
 )
-def test_finalize_marks_root_trace_blocked_only_on_injection(
-    verdict: Verdict, blocked: bool
+def test_finalize_marks_root_trace_blocked_only_on_block(
+    decision: Decision, blocked: bool
 ) -> None:
     root_obs = _SpyObservation()
     handle = ObservationHandle(None, root_obs=root_obs)
     result = GuardResult(
-        verdict=verdict,
+        decision=decision,
+        decided_by=DECIDED_BY_CLASSIFIER,
         checkpoint=Checkpoint.TOOL_CALL_ARG,
-        direction=Direction.OUTBOUND,
     )
 
     handle.finalize(result)
 
-    # The root trace is scored and updated; only INJECTION flips blocked=True.
-    assert root_obs.score_calls[0]["name"] == "security_verdict"
-    assert root_obs.score_calls[0]["value"] == verdict.value
+    # The root trace is scored and updated; only BLOCK flips blocked=True.
+    assert root_obs.score_calls[0]["name"] == "security_decision"
+    assert root_obs.score_calls[0]["value"] == decision.value
     assert root_obs.update_calls[0]["output"]["blocked"] is blocked
     assert root_obs.update_calls[0]["metadata"]["blocked"] is blocked
 
 
 @pytest.mark.unit
-def test_finalize_propagates_detection_layer_and_details_into_metadata() -> None:
+def test_finalize_propagates_decided_by_and_flags_into_metadata() -> None:
     guard_obs = _SpyObservation()
     handle = ObservationHandle(guard_obs, root_obs=None)
     result = GuardResult(
-        verdict=Verdict.INJECTION,
+        decision=Decision.BLOCK,
+        decided_by=deny_signal("invisible_chars"),
         checkpoint=Checkpoint.TOOL_RESULT,
-        direction=Direction.INBOUND,
-        detection_layer=DetectionLayer.UNICODE,
-        details={"reason": "invisible-chars"},
+        flags=["invisible_chars"],
     )
 
     handle.finalize(result)
 
     metadata = guard_obs.update_calls[0]["metadata"]
-    assert metadata["detection_layer"] == DetectionLayer.UNICODE.value
-    assert metadata["details"] == {"reason": "invisible-chars"}
+    assert metadata["decided_by"] == "deny_signal:invisible_chars"
+    assert metadata["flags"] == ["invisible_chars"]

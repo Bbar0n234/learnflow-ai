@@ -26,7 +26,7 @@ import pytest
 from app import main as main_module
 from app.agent.config import MCPServerConfig, load_prompt_fragments
 from app.agent.prompt_builder import build_system_message
-from app.agent.security.types import Checkpoint, Verdict
+from app.agent.security.types import Checkpoint, Decision
 from app.config import Settings
 from app.infra.prompt_provider import PromptProvider
 from learnflow_testing.fakes import StubGuard
@@ -191,10 +191,11 @@ def test_system_prompt_keeps_its_structural_sections_in_both_modes(
 
 # --- startup validation of built-in MCP servers -----------------------------
 #
-# The kill-switch rewrote ``_validate_builtin_mcp``: with no guard the metadata
-# blob is not assembled and ``guard.check`` never runs, but the remote fetch and
-# the "any error disables the server" fallback stay unconditional. Turning the
-# defense off must not quietly turn off the network-level filter with it.
+# The guard is always built; with the defense off it has no classifier and
+# passes what the deterministic rules leave undecided (``classifier_off``). The
+# remote fetch and the "any error disables the server" fallback stay
+# unconditional: turning the defense off must not quietly turn off the
+# network-level filter with it.
 # ``fetch_remote_metadata`` is imported into ``app.main``'s namespace, so the
 # network seam is replaced there (same idiom as
 # ``tests/personalization/test_mcp_server_service.py``).
@@ -227,7 +228,9 @@ async def test_builtin_mcp_defense_off_still_drops_an_unreachable_server(
     _stub_fetch(monkeypatch, fails=True)
 
     disabled = await main_module._validate_builtin_mcp(
-        _builtin_server(), guard=None, timeout=5
+        _builtin_server(),
+        guard=StubGuard(decided_by="classifier_off"),  # type: ignore[arg-type]
+        timeout=5,
     )
 
     assert disabled == {"firecrawl"}
@@ -240,7 +243,9 @@ async def test_builtin_mcp_defense_off_keeps_a_reachable_server(
     _stub_fetch(monkeypatch)
 
     disabled = await main_module._validate_builtin_mcp(
-        _builtin_server(), guard=None, timeout=5
+        _builtin_server(),
+        guard=StubGuard(decided_by="classifier_off"),  # type: ignore[arg-type]
+        timeout=5,
     )
 
     assert disabled == set()
@@ -251,7 +256,7 @@ async def test_builtin_mcp_defense_on_drops_a_server_the_guard_flags(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_fetch(monkeypatch)
-    guard = StubGuard(Verdict.INJECTION)
+    guard = StubGuard(Decision.BLOCK)
 
     disabled = await main_module._validate_builtin_mcp(
         # StubGuard duck-types SecurityGuard.check; the parameter is annotated
@@ -263,8 +268,8 @@ async def test_builtin_mcp_defense_on_drops_a_server_the_guard_flags(
     )
 
     assert disabled == {"firecrawl"}
-    # Same fetched metadata that the defense-off case let through: the contrast
-    # between the two is what shows the check ran here and not there.
+    # Same fetched metadata that the defense-off case let through: the guard's
+    # decision is what drops the server.
     assert [checkpoint for _, checkpoint in guard.calls] == [Checkpoint.MCP_METADATA]
 
 
@@ -273,7 +278,7 @@ async def test_builtin_mcp_defense_on_keeps_a_server_the_guard_clears(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stub_fetch(monkeypatch)
-    guard = StubGuard(Verdict.CLEAN)
+    guard = StubGuard(Decision.PASS)
 
     disabled = await main_module._validate_builtin_mcp(
         # StubGuard duck-types SecurityGuard.check; the parameter is annotated

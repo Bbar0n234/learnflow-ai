@@ -82,8 +82,9 @@ def runtime(project_id: str = PROJECT_ID) -> ToolRuntime:
     test_user_memory_tools.py``) — a real ``ToolRuntime`` would need a store
     the file/execution tools never touch. The call-plumbing fields
     (``config``/``stream_writer``/``tool_call_id``) are here for the one tool
-    that forwards them downstream (``run_subagent``); the file and execution
-    tools read nothing but ``context.project_id``.
+    that forwards them downstream (``run_subagent``), as is ``state``, an
+    empty graph state; the file and execution tools read nothing but
+    ``context.project_id``.
     """
     return cast(
         "ToolRuntime",
@@ -92,6 +93,7 @@ def runtime(project_id: str = PROJECT_ID) -> ToolRuntime:
             config={},
             stream_writer=None,
             tool_call_id="call-1",
+            state={"messages": [], "teacher_messages": []},
         ),
     )
 

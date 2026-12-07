@@ -8,10 +8,26 @@ from typing import Any
 import structlog
 from langfuse import get_client, propagate_attributes
 
-from app.agent.security.types import VERDICT_TO_LEVEL, Checkpoint, GuardResult
+from app.agent.security.types import (
+    DECIDED_BY_FAIL_MODE,
+    Checkpoint,
+    Decision,
+    GuardResult,
+)
 from app.infra.llm import normalize_usage_for_langfuse
 
 logger = structlog.get_logger()
+
+SECURITY_SCORE_NAME = "security_decision"
+
+
+def observation_level(result: GuardResult) -> str:
+    """Langfuse level of a decision: a check that did not happen is an error."""
+    if result.decided_by == DECIDED_BY_FAIL_MODE:
+        return "ERROR"
+    if result.decision == Decision.BLOCK:
+        return "WARNING"
+    return "DEFAULT"
 
 
 class ObservationHandle:
@@ -73,19 +89,17 @@ class ObservationHandle:
         self._gen_obs = None
 
     def finalize(self, result: GuardResult) -> None:
-        metadata: dict[str, Any] = {}
-        if result.detection_layer is not None:
-            metadata["detection_layer"] = result.detection_layer.value
-        if result.details:
-            metadata["details"] = result.details
-        level = VERDICT_TO_LEVEL.get(result.verdict, "DEFAULT")
+        metadata: dict[str, Any] = {"decided_by": result.decided_by}
+        if result.reason:
+            metadata["reason"] = result.reason
+        if result.flags:
+            metadata["flags"] = result.flags
+        if result.assessment is not None:
+            metadata["assessment"] = result.assessment
+        level = observation_level(result)
         output = {
-            "verdict": result.verdict.value,
-            "detection_layer": (
-                result.detection_layer.value
-                if result.detection_layer is not None
-                else None
-            ),
+            "decision": result.decision.value,
+            "decided_by": result.decided_by,
         }
 
         if self._guard_obs is not None:
@@ -98,16 +112,12 @@ class ObservationHandle:
 
         if self._root_obs is not None:
             with contextlib.suppress(Exception):
-                blocked = result.verdict.value == "INJECTION"
+                blocked = result.decision == Decision.BLOCK
                 self._root_obs.score_trace(
-                    name="security_verdict",
-                    value=result.verdict.value,
+                    name=SECURITY_SCORE_NAME,
+                    value=result.decision.value,
                     data_type="CATEGORICAL",
-                    comment=(
-                        result.detection_layer.value
-                        if result.detection_layer is not None
-                        else None
-                    ),
+                    comment=result.decided_by,
                 )
                 self._root_obs.update(
                     output={**output, "blocked": blocked},

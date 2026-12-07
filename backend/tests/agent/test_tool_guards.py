@@ -44,7 +44,7 @@ same one ``ensure_config`` reads inside a graph node.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -52,10 +52,8 @@ import structlog
 from app.agent.security.detectors.unicode import UnicodeDetector
 from app.agent.security.types import (
     Checkpoint,
-    DetectionLayer,
-    Direction,
+    Decision,
     GuardResult,
-    Verdict,
 )
 from app.agent.tool_guards import execute_tools_guarded
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -69,7 +67,7 @@ _CALL_ID = "call-1"
 
 
 class _RecordingGuard:
-    """Stub guard with a fixed verdict that records what it was asked to judge.
+    """Stub guard with a fixed decision that records what it was asked to judge.
 
     Records the pair the wrapper hands it — the content under test and the
     conversation offered as classifier context — because both halves are
@@ -77,31 +75,22 @@ class _RecordingGuard:
     judged (a degraded check is one that ran without its history).
     """
 
-    def __init__(self, verdict: Verdict = Verdict.CLEAN) -> None:
-        self._verdict = verdict
+    def __init__(self, decision: Decision = Decision.PASS) -> None:
+        self._decision = decision
         self.calls: list[tuple[str, list[Any]]] = []
 
     async def check(
         self, content: str, checkpoint: Checkpoint, **kwargs: Any
     ) -> GuardResult:
-        self.calls.append((content, list(kwargs.get("history") or [])))
-        return GuardResult(
-            verdict=self._verdict,
-            checkpoint=checkpoint,
-            direction=Direction.INBOUND,
+        history = kwargs.get("history")
+        self.calls.append(
+            (content, list(history.teacher_messages) if history is not None else [])
         )
-
-
-@dataclass
-class _MessagesCarryingState:
-    """A state that is not a dict but does carry the conversation.
-
-    Stands in for a dataclass/Pydantic state schema — the shape the graphs do
-    not use today, and the one on which reading the history used to fall back
-    to "no history at all".
-    """
-
-    messages: list[Any] = field(default_factory=list)
+        return GuardResult(
+            decision=self._decision,
+            decided_by="classifier",
+            checkpoint=checkpoint,
+        )
 
 
 @dataclass
@@ -147,36 +136,6 @@ def _degraded(logs: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return [e for e in logs if e.get("event_type") == "agent.guard.degraded"]
 
 
-# --- state the conversation can be read out of, just not as a dict -----------
-
-
-@pytest.mark.unit
-async def test_a_non_dict_state_still_gives_the_classifier_its_history() -> None:
-    # A state schema that is not ``MessagesState`` is not a degradation as
-    # long as the conversation is there to be read: the batch is checked with
-    # the same context a dict state would have given, the injection is
-    # redacted, and nothing is reported as degraded. Reading only dicts would
-    # quietly turn every such run into the context-less check below.
-    guard: Any = _RecordingGuard(Verdict.INJECTION)
-    state = _MessagesCarryingState(messages=_conversation())
-
-    with structlog.testing.capture_logs() as logs:
-        result = await _in_runnable_context(
-            lambda: execute_tools_guarded(
-                _tools_node_returning(_poisoned_batch()),
-                state,
-                guard=guard,
-                tool_result_stub=_STUB,
-            )
-        )
-
-    assert [content for content, _ in guard.calls] == [_POISON]
-    assert guard.calls[0][1] == state.messages
-    assert [m.content for m in result["messages"]] == [_STUB]
-    assert result["messages"][0].additional_kwargs == {}
-    assert _degraded(logs) == []
-
-
 # --- state the conversation cannot be read out of at all ---------------------
 
 
@@ -188,7 +147,7 @@ async def test_an_unreadable_state_history_still_gets_the_batch_checked() -> Non
     # the context must cost the classifier its context and nothing more — the
     # check itself still has to happen, and the injection still has to be
     # replaced by the stub.
-    guard: Any = _RecordingGuard(Verdict.INJECTION)
+    guard: Any = _RecordingGuard(Decision.BLOCK)
 
     result = await _in_runnable_context(
         lambda: execute_tools_guarded(
@@ -211,7 +170,7 @@ async def test_an_unreadable_state_history_is_reported_as_a_degraded_check() -> 
     # nobody can see is indistinguishable from a full one in the logs an
     # incident is later reconstructed from. Hence the same shape the engine
     # itself uses for security events, with the reason spelled out.
-    guard: Any = _RecordingGuard(Verdict.CLEAN)
+    guard: Any = _RecordingGuard(Decision.PASS)
 
     with structlog.testing.capture_logs() as logs:
         await _in_runnable_context(
@@ -241,7 +200,7 @@ async def test_an_uncheckable_tools_output_leaves_a_critical_record_behind() -> 
     # checkpoint unchecked. That is the one road where the wrapper genuinely
     # gives up, which is exactly why it may not do so quietly: the case
     # asserts both halves, and loses its meaning if either goes.
-    guard: Any = _RecordingGuard(Verdict.INJECTION)
+    guard: Any = _RecordingGuard(Decision.BLOCK)
     command_shaped_output = [{"update": {"messages": [_POISON]}}]
 
     with structlog.testing.capture_logs() as logs:
@@ -292,7 +251,7 @@ _PROGRAM_OUTPUT = "stdout:\na­b﻿c"
 _PROGRAM_OUTPUT_SANITIZED = "stdout:\nabc"
 
 
-def _engine_guard(classifier_verdict: Verdict = Verdict.CLEAN) -> Any:
+def _engine_guard(classifier_answer: str = "CLEAN") -> Any:
     """The real guard the adapter talks to — only the classifier LLM is faked.
 
     The Unicode detector runs ahead of the classifier, so the first check of a
@@ -300,7 +259,7 @@ def _engine_guard(classifier_verdict: Verdict = Verdict.CLEAN) -> Any:
     thing that can reach the classifier behind it.
     """
     return make_guard(
-        guard_classifier_model(classifier_verdict),
+        guard_classifier_model(classifier_answer),
         detectors=[UnicodeDetector()],
     )
 
@@ -354,7 +313,7 @@ async def test_a_sanitized_result_still_leaves_exactly_one_security_event() -> N
 
     [hit] = [e for e in logs if e.get("security_event")]
     assert hit["severity"] == "critical"
-    assert hit["metadata"]["detection_layer"] == DetectionLayer.UNICODE.value
+    assert hit["metadata"]["decided_by"] == "deny_signal:invisible_chars"
     assert hit["metadata"]["codepoints"] == ["U+00AD", "U+FEFF"]
     assert hit["metadata"]["distinct_codepoints"] == 2
 
@@ -390,7 +349,7 @@ async def test_sanitizing_does_not_buy_a_payload_a_pass_on_the_layers_behind_it(
     # can only be asked by the second check, on the cleaned text: remove the
     # re-check and the payload lands in the context.
     message = await _checked_result(
-        "execute_code", _PROGRAM_OUTPUT, _engine_guard(Verdict.INJECTION)
+        "execute_code", _PROGRAM_OUTPUT, _engine_guard("INJECTION")
     )
 
     assert message.content == _STUB

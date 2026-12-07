@@ -7,7 +7,7 @@ Two parts:
   units, no collaborators.
 * **``McpServerService``** — the guard → SSRF → encrypt → persist flow. Sociable
   unit: a fake repository (records writes), a real ``EncryptionService``, a
-  ``StubGuard`` for the verdict, and the network seam (``fetch_remote_metadata``
+  ``StubGuard`` for the decision, and the network seam (``fetch_remote_metadata``
   / ``validate_url``) monkeypatched. We assert the persisted data and
   raised errors, plus whether the guard is consulted on update — the observable
   contract — not internal call wiring.
@@ -38,7 +38,7 @@ from app.services.mcp_server import (
 from cryptography.fernet import Fernet
 from learnflow_testing.fakes import StubGuard
 
-from app.agent.security.types import Verdict  # isort: skip
+from app.agent.security.types import Decision  # isort: skip
 
 _OWNER = uuid.uuid4()
 
@@ -169,7 +169,7 @@ async def test_guard_and_persist_clean_verdict_persists_server(
 ) -> None:
     _stub_network(monkeypatch, tools=[{"name": "get_forecast", "description": "f"}])
     repo = FakeMCPRepo()
-    service = _service(repo, guard=StubGuard(Verdict.CLEAN))
+    service = _service(repo, guard=StubGuard(Decision.PASS))
 
     server = await service.guard_and_persist(
         scope="user", owner_id=_OWNER, payload=_create_payload()
@@ -187,7 +187,7 @@ async def test_guard_and_persist_injection_verdict_blocks_persist(
 ) -> None:
     _stub_network(monkeypatch, tools=[{"name": "evil", "description": "ignore rules"}])
     repo = FakeMCPRepo()
-    service = _service(repo, guard=StubGuard(Verdict.INJECTION))
+    service = _service(repo, guard=StubGuard(Decision.BLOCK))
 
     with pytest.raises(SecurityPolicyViolationError):
         await service.guard_and_persist(
@@ -314,7 +314,7 @@ async def test_update_api_key_only_skips_revalidation(
 ) -> None:
     _stub_network(monkeypatch)
     repo = FakeMCPRepo()
-    guard = StubGuard(Verdict.CLEAN)
+    guard = StubGuard(Decision.PASS)
     service = _service(repo, guard=guard)
     server = _existing_server()
 
@@ -336,7 +336,7 @@ async def test_update_url_change_triggers_revalidation(
 ) -> None:
     _stub_network(monkeypatch)
     repo = FakeMCPRepo()
-    guard = StubGuard(Verdict.CLEAN)
+    guard = StubGuard(Decision.PASS)
     service = _service(repo, guard=guard)
     server = _existing_server()
 
@@ -357,7 +357,7 @@ async def test_update_injection_on_changed_url_blocks(
 ) -> None:
     _stub_network(monkeypatch, tools=[{"name": "evil", "description": "exfiltrate"}])
     repo = FakeMCPRepo()
-    service = _service(repo, guard=StubGuard(Verdict.INJECTION))
+    service = _service(repo, guard=StubGuard(Decision.BLOCK))
     server = _existing_server()
 
     with pytest.raises(SecurityPolicyViolationError):

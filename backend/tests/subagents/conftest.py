@@ -10,7 +10,7 @@ Building blocks shared across the subagent runner / graph / tool tests:
   assertable without a live Langfuse/file lookup;
 - duck-typed fakes for the two seams the runner/graph program against — the
   chat model (``CapturingModel`` / ``ScriptedToolModel`` /
-  ``InfiniteToolCallModel``) and the security guard (``SelectiveGuard``).
+  ``InfiniteToolCallModel``) and the security guard (``block_tool_results`` over ``StubGuard``).
 
 T1.5: the real-Postgres transactional harness the ``run_subagent`` tool used
 to need for its old UUID-keyed artifact fetch (``tool_session_factory`` /
@@ -33,15 +33,15 @@ from app.agent.config import (
 )
 from app.agent.security.types import (
     Checkpoint,
-    Direction,
+    Decision,
     GuardResult,
-    Verdict,
-    direction_of,
+    SignalContext,
 )
 from app.agent.subagents.graph import build_subagent_graph, compile_subagent_graph
 from app.infra.prompt_provider import PromptProvider
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.tools import BaseTool
+from learnflow_testing.fakes import StubGuard, guard_result
 
 # --- config fixtures --------------------------------------------------------
 
@@ -145,32 +145,21 @@ class InfiniteToolCallModel:
 # --- security guard stub ----------------------------------------------------
 
 
-class SelectiveGuard:
-    """Stub guard returning a per-checkpoint verdict; records checkpoints seen.
+def block_tool_results() -> StubGuard:
+    """Stub guard that blocks every ``TOOL_RESULT`` and passes the rest.
 
-    Lets a test flag the tool result (INJECTION) at the ``TOOL_RESULT``
-    checkpoint while the rest stay CLEAN. Matches ``SecurityGuard.check`` by duck
-    typing (tests the code's *reaction* to a verdict, never the verdict's
-    quality — that is an eval concern).
+    Tests the code's *reaction* to a decision, never the decision's quality —
+    that is an eval concern.
     """
 
-    def __init__(self, verdicts: dict[Checkpoint, Verdict] | None = None) -> None:
-        self._verdicts = verdicts or {}
-        self.checkpoints: list[Checkpoint] = []
+    def _respond(
+        _content: str, checkpoint: Checkpoint, _ctx: SignalContext | None
+    ) -> GuardResult | None:
+        if checkpoint is Checkpoint.TOOL_RESULT:
+            return guard_result(Decision.BLOCK, checkpoint)
+        return None
 
-    async def check(
-        self, content: str, checkpoint: Checkpoint, **_kwargs: Any
-    ) -> GuardResult:
-        self.checkpoints.append(checkpoint)
-        try:
-            direction = direction_of(checkpoint)
-        except KeyError:
-            direction = Direction.INBOUND
-        return GuardResult(
-            verdict=self._verdicts.get(checkpoint, Verdict.CLEAN),
-            checkpoint=checkpoint,
-            direction=direction,
-        )
+    return StubGuard(responder=_respond)
 
 
 @pytest.fixture

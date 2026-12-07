@@ -7,16 +7,18 @@ fake with the same surface drops into the seam (duck typing + ``Protocol``).
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from app.agent.security.types import (
+    DECIDED_BY_CLASSIFIER,
+    DECIDED_BY_FAIL_MODE,
     Checkpoint,
-    DetectionLayer,
-    Direction,
+    Decision,
+    GuardHistory,
     GuardResult,
-    Verdict,
-    direction_of,
+    SecurityMessages,
+    SignalContext,
 )
 from langchain_core.language_models import BaseChatModel
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
@@ -77,20 +79,19 @@ def model_factory(model: BaseChatModel) -> Any:
     return _factory
 
 
-def guard_classifier_model(verdict: Verdict) -> BaseChatModel:
-    """Fake LLM for the guard classifier: returns the verdict as flat text.
+def guard_classifier_model(answer: str) -> BaseChatModel:
+    """Fake LLM for the guard classifier: returns ``answer`` as flat text.
 
-    The classifier reads ``str(response.content).strip().upper()`` against
-    ``{CLEAN, SUSPICIOUS, INJECTION}`` — no structured output. So the fake is a
-    plain ``AIMessage(content="INJECTION")``.
+    The classifier reads ``str(response.content).strip().upper()``; the label
+    ``INJECTION`` is a violation, ``CLEAN`` and ``SUSPICIOUS`` are not.
     """
-    return fake_chat_model([AIMessage(content=verdict.value)])
+    return fake_chat_model([AIMessage(content=answer)])
 
 
 def garbage_classifier_model(raw: str = "GARBAGE") -> BaseChatModel:
-    """Fake classifier LLM returning an unparseable verdict.
+    """Fake classifier LLM returning an unparseable answer on every attempt.
 
-    Exercises the retry-then-degrade-to-CLEAN branch (``degraded=True``).
+    Exercises the retry-then-fail branch: the guard decides by ``fail_mode``.
     """
     return fake_chat_model([AIMessage(content=raw)] * 16)
 
@@ -107,7 +108,7 @@ class _RaisingModel(ToolBindingFakeChatModel):
 
 
 def raising_classifier_model() -> BaseChatModel:
-    """Fake classifier LLM that fails — guard degrades to CLEAN."""
+    """Fake classifier LLM that fails — the guard decides by ``fail_mode``."""
     return _RaisingModel(messages=iter([AIMessage(content="")]))
 
 
@@ -121,36 +122,65 @@ def raising_chat_model() -> BaseChatModel:
     return _RaisingModel(messages=iter([AIMessage(content="")]))
 
 
-class StubGuard:
-    """Stub security guard returning a fixed ``GuardResult`` per ``check``.
+GuardResponder = Callable[[str, Checkpoint, SignalContext | None], GuardResult | None]
 
-    Tests the *reaction* of our code to a verdict (block/redact on INJECTION,
-    observability on SUSPICIOUS, pass on CLEAN) — not the quality of the verdict,
-    which is an eval concern. Matches ``SecurityGuard.check`` by duck typing.
+
+def guard_result(
+    decision: Decision,
+    checkpoint: Checkpoint,
+    *,
+    decided_by: str = DECIDED_BY_CLASSIFIER,
+    reason: str = "",
+    flags: list[str] | None = None,
+) -> GuardResult:
+    """Build a ``GuardResult`` for a stub answer."""
+    return GuardResult(
+        decision=decision,
+        reason=reason,
+        decided_by=decided_by,
+        checkpoint=checkpoint,
+        flags=flags or [],
+    )
+
+
+class StubGuard:
+    """Stub security guard: a fixed decision, or one chosen per call.
+
+    Tests the *reaction* of our code to a decision, not the quality of the
+    decision, which is an eval concern. Matches ``SecurityGuard`` by duck
+    typing: ``check`` and ``deny_unchecked`` with the same signatures.
+
+    ``responder(content, checkpoint, signal_context)`` answers selectively;
+    returning ``None`` falls back to the fixed decision.
     """
 
     def __init__(
         self,
-        verdict: Verdict = Verdict.CLEAN,
+        decision: Decision = Decision.PASS,
         *,
-        detection_layer: DetectionLayer | None = None,
+        decided_by: str = DECIDED_BY_CLASSIFIER,
+        reason: str = "stub",
+        responder: GuardResponder | None = None,
     ) -> None:
-        self.verdict = verdict
-        self.detection_layer = detection_layer
-        # Back-compat: positional (content, checkpoint) tuples that S2/S6 tests
-        # already assert on. Kept verbatim — do not change its shape.
+        self.decision = decision
+        self.decided_by = decided_by
+        self.reason = reason
+        self.responder = responder
+        # Positional (content, checkpoint) tuples, for the common assertion.
         self.calls: list[tuple[str, Checkpoint]] = []
         # Full per-call record (all kwargs) for contracts that assert the guard
-        # was invoked with e.g. a given ``history`` or ``trace_ctx`` —
-        # invisible in the ``calls`` tuples.
+        # was invoked with e.g. a given ``history`` or ``signal_context``.
         self.call_records: list[dict[str, Any]] = []
+        # One record per ``deny_unchecked`` call.
+        self.denied_records: list[dict[str, Any]] = []
 
     async def check(
         self,
         content: str,
         checkpoint: Checkpoint,
         *,
-        history: Sequence[BaseMessage] | None = None,
+        history: GuardHistory | None = None,
+        signal_context: SignalContext | None = None,
         trace_ctx: dict[str, Any] | None = None,
     ) -> GuardResult:
         self.calls.append((content, checkpoint))
@@ -159,19 +189,42 @@ class StubGuard:
                 "content": content,
                 "checkpoint": checkpoint,
                 "history": history,
+                "signal_context": signal_context,
                 "trace_ctx": trace_ctx,
             }
         )
-        return GuardResult(
-            verdict=self.verdict,
-            checkpoint=checkpoint,
-            direction=_safe_direction(checkpoint),
-            detection_layer=self.detection_layer,
+        if self.responder is not None:
+            answer = self.responder(content, checkpoint, signal_context)
+            if answer is not None:
+                return answer
+        return guard_result(
+            self.decision,
+            checkpoint,
+            decided_by=self.decided_by,
+            reason=self.reason,
         )
 
-
-def _safe_direction(checkpoint: Checkpoint) -> Direction:
-    try:
-        return direction_of(checkpoint)
-    except KeyError:
-        return Direction.INBOUND
+    async def deny_unchecked(
+        self,
+        content: str,
+        checkpoint: Checkpoint,
+        *,
+        degraded_reason: str,
+        signal_context: SignalContext | None = None,
+        trace_ctx: dict[str, Any] | None = None,
+    ) -> GuardResult:
+        self.denied_records.append(
+            {
+                "content": content,
+                "checkpoint": checkpoint,
+                "degraded_reason": degraded_reason,
+                "signal_context": signal_context,
+                "trace_ctx": trace_ctx,
+            }
+        )
+        return guard_result(
+            Decision.BLOCK,
+            checkpoint,
+            decided_by=DECIDED_BY_FAIL_MODE,
+            reason=SecurityMessages().check_unavailable,
+        )

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import unicodedata
-from typing import Any
 
-from app.agent.security.detectors.base import Hit
-from app.agent.security.types import Checkpoint, DetectionLayer
+from app.agent.security.detectors.base import SignalAction, SignalOutcome
+from app.agent.security.types import Checkpoint, SignalContext
+
+INVISIBLE_CHARS_SIGNAL = "invisible_chars"
 
 # Unicode General Categories used in prompt injection attacks:
 #   Cf (Format)      — zero-width space, soft hyphen, RTL/LTR override, BOM
@@ -58,6 +59,7 @@ def sanitize_invisible_chars(text: str) -> str:
 
 
 __all__ = [
+    "INVISIBLE_CHARS_SIGNAL",
     "UnicodeDetector",
     "detect_invisible_chars",
     "invisible_codepoints",
@@ -67,7 +69,6 @@ __all__ = [
 
 class UnicodeDetector:
     name = "unicode"
-    layer = DetectionLayer.UNICODE
     applies_to = frozenset(
         {
             Checkpoint.TOOL_RESULT,
@@ -75,21 +76,20 @@ class UnicodeDetector:
         }
     )
 
-    def inspect(self, buffer: str, ctx: dict[str, Any]) -> Hit | None:
+    def inspect(self, content: str, ctx: SignalContext) -> SignalOutcome | None:
         """Report which codepoints fired, not just that something did.
 
-        ``details`` reaches the SIEM event verbatim (``guard.py`` spreads it
-        into ``metadata``), and an operator triaging a hit needs the codepoint
-        to tell a BOM in extracted text apart from an RTL override placed by
-        hand. Filled for every checkpoint the detector applies to, not only
-        the ones with a sanitizing policy downstream.
+        ``detail`` reaches the SIEM event verbatim, and an operator triaging a
+        hit needs the codepoint to tell a BOM in extracted text apart from an
+        RTL override placed by hand.
         """
-        codepoints = invisible_codepoints(buffer)
+        codepoints = invisible_codepoints(content)
         if not codepoints:
             return None
-        return Hit(
-            layer=self.layer,
-            details={
+        return SignalOutcome(
+            signal=INVISIBLE_CHARS_SIGNAL,
+            action=SignalAction.DENY,
+            detail={
                 "codepoints": codepoints[:_MAX_REPORTED_CODEPOINTS],
                 "distinct_codepoints": len(codepoints),
             },

@@ -36,7 +36,7 @@ from app.agent.config import (
     TitleConfig,
 )
 from app.agent.graph import AgentContext
-from app.agent.security.types import Checkpoint, SecurityMessages, Verdict
+from app.agent.security.types import SecurityMessages
 from app.agent.subagents.graph import build_subagent_graph
 from app.agent.subagents.runner import SubagentRunner
 from app.agent.tools.subagents import make_run_subagent_tool
@@ -47,7 +47,7 @@ from langgraph.prebuilt import ToolRuntime
 from tests.subagents.conftest import (
     CapturingModel,
     RecordingPromptProvider,
-    SelectiveGuard,
+    block_tool_results,
 )
 
 pytestmark = pytest.mark.unit
@@ -277,7 +277,7 @@ async def test_a_poisoned_subagent_tool_result_is_reported_redacted(
         model,
         poisoned_page,
         prompt_fragments,
-        security_guard=SelectiveGuard({Checkpoint.TOOL_RESULT: Verdict.INJECTION}),
+        security_guard=block_tool_results(),
     )
     writer = _RecordingWriter()
 

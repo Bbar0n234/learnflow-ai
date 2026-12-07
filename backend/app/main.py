@@ -31,13 +31,13 @@ from app.agent.config import (
 )
 from app.agent.graph_factory import GraphFactory
 from app.agent.runner import LangGraphAgentRunner
-from app.agent.security.classifier import LLMClassifier
-from app.agent.security.config import checkpoint_configs, load_security_config
-from app.agent.security.detectors import UnicodeDetector
-from app.agent.security.detectors.base import DeterministicDetector
+from app.agent.security.config import load_security_config
+from app.agent.security.factory import (
+    build_security_guard,
+    collect_deployment_secrets,
+)
 from app.agent.security.guard import SecurityGuard
-from app.agent.security.observer import GuardObserver
-from app.agent.security.types import Checkpoint, Verdict
+from app.agent.security.types import Checkpoint, Decision
 from app.agent.subagents import SubagentRunner
 from app.agent.tools import (
     make_execution_tools,
@@ -84,7 +84,6 @@ from app.infra.langfuse import (
     shutdown_langfuse,
 )
 from app.infra.langgraph import create_checkpointer, create_store
-from app.infra.llm import create_guard_llm
 from app.infra.logging import setup_logging
 from app.infra.mcp import create_mcp_client
 from app.infra.oauth import build_oauth_registry
@@ -117,17 +116,14 @@ def _content_hash(text: str, config: dict[str, Any]) -> str:
 
 async def _validate_builtin_mcp(
     servers: dict[str, Any],
-    guard: SecurityGuard | None,
+    guard: SecurityGuard,
     timeout: int,
 ) -> set[str]:
     """Validate each enabled remote built-in MCP server at startup.
 
-    Fetches remote ``tools/list`` and, when the guard is active, runs it
-    against the full metadata blob. Returns names of servers to disable
-    (fetch failed OR guard fired INJECTION). ``stdio`` / disabled servers
-    are skipped. With ``guard=None`` (LLM_DEFENSE_ENABLED=false), the
-    fetch and the network-error fallback still run — only the guard check
-    is skipped.
+    Fetches remote ``tools/list`` and runs the guard against the full
+    metadata blob. Returns names of servers to disable (fetch failed OR the
+    guard answered ``BLOCK``). ``stdio`` / disabled servers are skipped.
     """
     disabled: set[str] = set()
     for name, cfg in servers.items():
@@ -138,30 +134,25 @@ async def _validate_builtin_mcp(
             remote_tools = await fetch_remote_metadata(
                 cfg.url or "", cfg.transport, api_key, timeout
             )
-            if guard is not None:
-                blob = serialize_mcp_meta_blob(
+            blob = serialize_mcp_meta_blob(
+                name=name,
+                transport=cfg.transport,
+                url=cfg.url or "",
+                allowed_tools=cfg.allowed_tools or [],
+                remote_tools=remote_tools,
+            )
+            result = await guard.check(
+                blob,
+                Checkpoint.MCP_METADATA,
+                trace_ctx={"top_level": True, "scope": "mcp.builtin"},
+            )
+            if result.decision == Decision.BLOCK:
+                logger.warning(
+                    "built-in mcp disabled after guard failure",
                     name=name,
-                    transport=cfg.transport,
-                    url=cfg.url or "",
-                    allowed_tools=cfg.allowed_tools or [],
-                    remote_tools=remote_tools,
+                    decided_by=result.decided_by,
                 )
-                result = await guard.check(
-                    blob,
-                    Checkpoint.MCP_METADATA,
-                    trace_ctx={"top_level": True, "scope": "mcp.builtin"},
-                )
-                if result.verdict == Verdict.INJECTION:
-                    logger.warning(
-                        "built-in mcp disabled after guard failure",
-                        name=name,
-                        detection_layer=(
-                            result.detection_layer.value
-                            if result.detection_layer
-                            else None
-                        ),
-                    )
-                    disabled.add(name)
+                disabled.add(name)
         except Exception:
             logger.warning(
                 "built-in mcp disabled after guard/fetch failure",
@@ -452,33 +443,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             generate_image=generate_image,
         )
 
-        # Security guard — gated by LLM_DEFENSE_ENABLED (kill-switch). When
-        # disabled, the guard model, classifier and detectors are not
-        # constructed at all. When enabled, the guard must exist before MCP
-        # built-in validation so the startup check can call it.
-        security_guard: SecurityGuard | None = None
+        # Security guard — always built. LLM_DEFENSE_ENABLED only decides
+        # whether the classifier is attached; the deterministic rules work
+        # either way. The guard must exist before the built-in MCP validation
+        # and before the MCP tool resolver.
+        security_guard = build_security_guard(
+            settings=settings,
+            security_config=security_config,
+            prompt_provider=prompt_provider,
+            deployment_secrets=collect_deployment_secrets(
+                settings, agent_config.mcp_servers
+            ),
+            langfuse_enabled=langfuse_enabled,
+        )
         if settings.llm_defense_enabled:
-            guard_llm = create_guard_llm(settings, security_config)
-            classifier = LLMClassifier(
-                llm=guard_llm,
-                prompt_provider=prompt_provider,
-                security_config=security_config,
-                checkpoint_configs=checkpoint_configs(security_config),
-            )
-            guard_observer = GuardObserver(enabled=langfuse_enabled)
-            detectors: list[DeterministicDetector] = [UnicodeDetector()]
-            security_guard = SecurityGuard(
-                detectors=detectors,
-                classifier=classifier,
-                observer=guard_observer,
-                config=security_config,
-            )
             logger.info(
                 "security guard initialized",
                 guard_model=security_config.llm_classifier.model,
             )
         else:
-            logger.info("security guard disabled by flag")
+            logger.info("security guard initialized without classifier")
 
         # Built-in MCP validation: fetch remote tools/list + run guard. A
         # server that fails the fetch or the guard check is excluded from the
@@ -581,7 +565,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             agent_config=agent_config,
         )
 
-        # MCPToolResolver for user MCP servers
+        # MCPToolResolver for user MCP servers. Its guard argument belongs in
+        # this call: ``security_guard=security_guard`` (built above).
         global_tool_names = {t.name for t in global_tools}
         tool_resolver = MCPToolResolver(
             session_factory=app.state.session_factory,

@@ -1,4 +1,4 @@
-"""LLMClassifier: verdict parsing, retry loop, graceful degradation to CLEAN.
+"""LLMClassifier: answer parsing, retry loop, failure after exhausted retries.
 
 The classifier reads the model's *flat text* content (no structured output) and
 matches it against {CLEAN, SUSPICIOUS, INJECTION}. We feed deterministic fake
@@ -9,10 +9,10 @@ quality of any real verdict (that is eval).
 from __future__ import annotations
 
 import pytest
-from app.agent.security.classifier import LLMClassifier
+from app.agent.security.classifier import ClassifierUnparseableError, LLMClassifier
 from app.agent.security.config import checkpoint_configs
-from app.agent.security.types import Checkpoint, Verdict
-from langchain_core.messages import AIMessage, HumanMessage
+from app.agent.security.types import Checkpoint, GuardHistory
+from langchain_core.messages import AIMessage
 from learnflow_testing.fakes import (
     fake_chat_model,
     garbage_classifier_model,
@@ -34,16 +34,17 @@ class _CapturingPromptProvider:
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "verdict", [Verdict.CLEAN, Verdict.SUSPICIOUS, Verdict.INJECTION]
+    ("label", "violation"),
+    [("CLEAN", False), ("SUSPICIOUS", False), ("INJECTION", True)],
 )
-async def test_classify_parses_each_valid_verdict(verdict: Verdict) -> None:
-    classifier = make_classifier(guard_classifier_model(verdict))
+async def test_classify_parses_each_valid_label(label: str, violation: bool) -> None:
+    classifier = make_classifier(guard_classifier_model(label))
 
     result = await classifier.classify("some content", Checkpoint.TOOL_RESULT)
 
-    assert result.verdict is verdict
+    assert result.label == label
+    assert result.violation is violation
     assert result.retries == 0
-    assert result.degraded is False
 
 
 @pytest.mark.unit
@@ -53,7 +54,7 @@ async def test_classify_normalizes_case_and_whitespace(raw: str) -> None:
 
     result = await classifier.classify("content", Checkpoint.TOOL_RESULT)
 
-    assert result.verdict is Verdict.INJECTION
+    assert result.label == "INJECTION"
 
 
 @pytest.mark.unit
@@ -64,31 +65,34 @@ async def test_classify_retries_then_succeeds_counts_retries() -> None:
 
     result = await classifier.classify("content", Checkpoint.TOOL_RESULT)
 
-    assert result.verdict is Verdict.CLEAN
+    assert result.label == "CLEAN"
     assert result.retries == 1
-    assert result.degraded is False
 
 
 @pytest.mark.unit
-async def test_classify_exhausts_retries_degrades_to_clean() -> None:
+async def test_classify_exhausts_retries_raises_unparseable() -> None:
     classifier = make_classifier(garbage_classifier_model())
 
-    result = await classifier.classify("content", Checkpoint.TOOL_RESULT)
-
-    assert result.verdict is Verdict.CLEAN
-    assert result.degraded is True
-    assert result.retries == 3  # default max_retries
+    with pytest.raises(ClassifierUnparseableError):
+        await classifier.classify("content", Checkpoint.TOOL_RESULT)
 
 
 @pytest.mark.unit
 async def test_classify_respects_configured_max_retries() -> None:
+    # Two unparseable answers exhaust max_retries=2; the valid third answer is
+    # never asked for.
     cfg = make_security_config(max_retries=2)
-    classifier = make_classifier(garbage_classifier_model(), config=cfg)
+    model = fake_chat_model(
+        [
+            AIMessage(content="GARBAGE"),
+            AIMessage(content="GARBAGE"),
+            AIMessage(content="CLEAN"),
+        ]
+    )
+    classifier = make_classifier(model, config=cfg)
 
-    result = await classifier.classify("content", Checkpoint.TOOL_RESULT)
-
-    assert result.degraded is True
-    assert result.retries == 2
+    with pytest.raises(ClassifierUnparseableError):
+        await classifier.classify("content", Checkpoint.TOOL_RESULT)
 
 
 @pytest.mark.unit
@@ -96,7 +100,7 @@ async def test_classify_passes_formatted_history_into_prompt() -> None:
     provider = _CapturingPromptProvider()
     cfg = make_security_config()
     classifier = LLMClassifier(
-        llm=guard_classifier_model(Verdict.CLEAN),
+        llm=guard_classifier_model("CLEAN"),
         prompt_provider=provider,  # type: ignore[arg-type]
         security_config=cfg,
         checkpoint_configs=checkpoint_configs(cfg),
@@ -105,13 +109,13 @@ async def test_classify_passes_formatted_history_into_prompt() -> None:
     await classifier.classify(
         "current",
         Checkpoint.TOOL_RESULT,
-        history=[HumanMessage(content="earlier turn")],
+        history=GuardHistory(teacher_messages=["earlier turn"]),
     )
 
-    # History is rendered through the XML formatter and handed to the prompt.
+    # History is rendered through the formatter and handed to the prompt.
     history_section = provider.calls[0]["history_section"]
-    assert "<conversation_history>" in history_section
-    assert "[USER] earlier turn" in history_section
+    assert "<teacher_messages>" in history_section
+    assert "earlier turn" in history_section
 
 
 @pytest.mark.unit
@@ -123,5 +127,5 @@ async def test_classify_propagates_model_reasoning_into_result() -> None:
 
     result = await classifier.classify("content", Checkpoint.TOOL_RESULT)
 
-    assert result.verdict is Verdict.CLEAN
+    assert result.label == "CLEAN"
     assert result.reasoning == "looks benign"

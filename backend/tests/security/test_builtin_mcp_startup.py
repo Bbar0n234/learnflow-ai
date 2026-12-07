@@ -11,6 +11,11 @@ The lifespan stamps every built-in MCP tool with its origin: ``org_internal``
 for an internal server, ``org_external`` otherwise. That stamp is what keeps
 an organization's tool from being judged as the teacher's.
 
+A built-in server missing from a run — held back by the check, or its tools
+failed to load — does not stop the start. Its tool names leave the subagent
+registry, a subagent with nothing left leaves it too, and with no subagent
+left ``run_subagent`` is not given to the main agent.
+
 ``fetch_remote_metadata`` is imported into ``app.main``'s namespace, so the
 network seam is replaced there (same idiom as ``test_llm_defense_toggle.py``).
 """
@@ -24,14 +29,23 @@ from typing import Any, cast
 import pytest
 import structlog
 from app import main as main_module
-from app.agent.config import AgentConfig, MCPServerConfig, load_agent_config
+from app.agent.config import (
+    AgentConfig,
+    LLMConfig,
+    MCPServerConfig,
+    SubagentsConfig,
+    SubagentSpec,
+    load_agent_config,
+)
 from app.agent.enforcement.origin import read_origin
 from app.agent.security.guard import SecurityGuard
 from app.agent.security.types import Checkpoint, Decision, SignalContext, ToolOrigin
+from app.agent.subagents import RUN_SUBAGENT_TOOL_NAME, SubagentRunner
 from app.config import Settings
 from fastapi import FastAPI
 from langchain_core.tools import BaseTool, StructuredTool
 from learnflow_testing.fakes import StubGuard, guard_result
+from learnflow_testing.workspace import runtime
 
 pytestmark = pytest.mark.unit
 
@@ -243,6 +257,45 @@ class _FakeMcpClient:
         return self._tools[server_name]
 
 
+def _fake_startup_infrastructure(
+    monkeypatch: pytest.MonkeyPatch,
+    mcp_client: Any,
+    *,
+    servers: dict[str, MCPServerConfig] | None = None,
+    subagents: SubagentsConfig | None = None,
+) -> None:
+    """Fake everything the lifespan touches before its tool assembly.
+
+    ``servers`` / ``subagents`` replace those sections of the real
+    ``configs/agent.yaml``; left out, the shipped sections are kept.
+    """
+    real_load_agent_config = load_agent_config
+    update: dict[str, Any] = {}
+    if servers is not None:
+        update["mcp_servers"] = servers
+    if subagents is not None:
+        update["subagents"] = subagents
+
+    def _load_agent_config(*args: Any, **kwargs: Any) -> AgentConfig:
+        config = real_load_agent_config(*args, **kwargs)
+        return config.model_copy(update=update)
+
+    monkeypatch.setattr(main_module, "load_agent_config", _load_agent_config)
+    monkeypatch.setattr(main_module, "init_langfuse", lambda **_: False)
+    monkeypatch.setattr(main_module, "setup_logging", lambda **_: None)
+    monkeypatch.setattr(main_module, "create_engine", lambda _s: _FakeEngine())
+    monkeypatch.setattr(main_module, "create_session_factory", lambda _e: None)
+
+    async def _no_redis(_settings: Settings) -> None:
+        return None
+
+    monkeypatch.setattr(main_module, "create_redis", _no_redis)
+    monkeypatch.setattr(main_module, "create_store", _fake_persistence)
+    monkeypatch.setattr(main_module, "create_checkpointer", _fake_persistence)
+    monkeypatch.setattr(main_module, "create_mcp_client", lambda *_a, **_k: mcp_client)
+    monkeypatch.setenv("LLM_DEFENSE_ENABLED", "false")
+
+
 async def test_lifespan_stamps_builtin_mcp_tools_with_their_origin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -261,29 +314,8 @@ async def test_lifespan_stamps_builtin_mcp_tools_with_their_origin(
         "firecrawl": [_mcp_tool("search"), _mcp_tool("scrape")],
         "wiki": [_mcp_tool("search_wiki")],
     }
-    real_load_agent_config = load_agent_config
-
-    def _load_agent_config(*args: Any, **kwargs: Any) -> AgentConfig:
-        config = real_load_agent_config(*args, **kwargs)
-        return config.model_copy(update={"mcp_servers": servers})
-
     _stub_fetch(monkeypatch)
-    monkeypatch.setattr(main_module, "load_agent_config", _load_agent_config)
-    monkeypatch.setattr(main_module, "init_langfuse", lambda **_: False)
-    monkeypatch.setattr(main_module, "setup_logging", lambda **_: None)
-    monkeypatch.setattr(main_module, "create_engine", lambda _s: _FakeEngine())
-    monkeypatch.setattr(main_module, "create_session_factory", lambda _e: None)
-
-    async def _no_redis(_settings: Settings) -> None:
-        return None
-
-    monkeypatch.setattr(main_module, "create_redis", _no_redis)
-    monkeypatch.setattr(main_module, "create_store", _fake_persistence)
-    monkeypatch.setattr(main_module, "create_checkpointer", _fake_persistence)
-    monkeypatch.setattr(
-        main_module, "create_mcp_client", lambda *_a, **_k: _FakeMcpClient(tools)
-    )
-    monkeypatch.setenv("LLM_DEFENSE_ENABLED", "false")
+    _fake_startup_infrastructure(monkeypatch, _FakeMcpClient(tools), servers=servers)
     builtin_names: list[set[str]] = []
 
     class _CutPolicy:
@@ -310,3 +342,181 @@ async def test_lifespan_stamps_builtin_mcp_tools_with_their_origin(
     # Stamped tools are not the app's own built-ins.
     [names] = builtin_names
     assert not names & {"search", "scrape", "search_wiki"}
+
+
+# --- a built-in server missing from the run --------------------------------------
+
+
+_WEB_TOOLS = ("search_web", "read_url")
+
+
+class _FailingMcpClient:
+    async def get_tools(self, *, server_name: str) -> list[BaseTool]:
+        raise ConnectionError(f"{server_name} tools/list failed")
+
+
+class _StartupReached:
+    """Stands in for ``GraphFactory``: records the main agent's tools, ends the run."""
+
+    def __init__(self) -> None:
+        self.global_tools: list[BaseTool] = []
+
+    def __call__(self, **kwargs: Any) -> Any:
+        self.global_tools = list(kwargs["global_tools"])
+        raise _StartupCut
+
+    def tool(self, name: str) -> BaseTool:
+        [found] = [t for t in self.global_tools if t.name == name]
+        return found
+
+    @property
+    def names(self) -> set[str]:
+        return {t.name for t in self.global_tools}
+
+
+def _hold_back(monkeypatch: pytest.MonkeyPatch, *servers: str) -> None:
+    """``_validate_builtin_mcp`` answers that ``servers`` are held back."""
+
+    async def _validate(*_args: Any, **_kwargs: Any) -> set[str]:
+        return set(servers)
+
+    monkeypatch.setattr(main_module, "_validate_builtin_mcp", _validate)
+
+
+async def _start(monkeypatch: pytest.MonkeyPatch) -> _StartupReached:
+    """Run the lifespan up to the graph factory; fail if it stops earlier."""
+    reached = _StartupReached()
+    monkeypatch.setattr(main_module, "GraphFactory", reached)
+    with pytest.raises(_StartupCut):
+        await main_module.lifespan(FastAPI()).__aenter__()
+    return reached
+
+
+def _records(logs: list[Any], event: str) -> list[Any]:
+    return [e for e in logs if e["event"] == event]
+
+
+_DROPPED = "subagent tools dropped: built-in mcp unavailable"
+_NOT_REGISTERED = "run_subagent not registered: no subagent has tools"
+
+
+async def test_lifespan_with_every_builtin_server_loaded_registers_run_subagent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Baseline for the cases below: the shipped registry resolves in full.
+    _hold_back(monkeypatch)
+    client = _FakeMcpClient({"jina": [_mcp_tool(n) for n in _WEB_TOOLS]})
+    _fake_startup_infrastructure(monkeypatch, client)
+
+    with structlog.testing.capture_logs() as logs:
+        reached = await _start(monkeypatch)
+
+    assert {*_WEB_TOOLS, RUN_SUBAGENT_TOOL_NAME} <= reached.names
+    assert _records(logs, _DROPPED) == []
+    assert _records(logs, _NOT_REGISTERED) == []
+
+
+async def test_lifespan_starts_with_the_web_server_held_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The shipped registry: every subagent works through the web tools only.
+    _hold_back(monkeypatch, "jina")
+    _fake_startup_infrastructure(monkeypatch, _FakeMcpClient({}))
+    shipped = load_agent_config().subagents
+    assert shipped is not None and shipped.registry
+
+    with structlog.testing.capture_logs() as logs:
+        reached = await _start(monkeypatch)
+
+    assert not reached.names & {*_WEB_TOOLS, RUN_SUBAGENT_TOOL_NAME}
+    dropped = _records(logs, _DROPPED)
+    assert [e["subagent"] for e in dropped] == [s.name for s in shipped.registry]
+    assert all(e["log_level"] == "error" for e in dropped)
+    assert all(e["subagent_disabled"] is True for e in dropped)
+    assert all(e["unavailable_servers"] == ["jina"] for e in dropped)
+    [not_registered] = _records(logs, _NOT_REGISTERED)
+    assert not_registered["log_level"] == "error"
+    assert not_registered["unavailable_servers"] == ["jina"]
+
+
+async def test_lifespan_starts_when_the_web_server_tools_fail_to_load(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The description check let the server through; ``tools/list`` then failed.
+    _hold_back(monkeypatch)
+    _fake_startup_infrastructure(monkeypatch, _FailingMcpClient())
+
+    with structlog.testing.capture_logs() as logs:
+        reached = await _start(monkeypatch)
+
+    assert not reached.names & {*_WEB_TOOLS, RUN_SUBAGENT_TOOL_NAME}
+    assert _records(logs, _DROPPED)
+    assert all(e["unavailable_servers"] == ["jina"] for e in _records(logs, _DROPPED))
+    [not_registered] = _records(logs, _NOT_REGISTERED)
+    assert not_registered["unavailable_servers"] == ["jina"]
+
+
+def _spec(name: str, *tools: str) -> SubagentSpec:
+    return SubagentSpec(
+        name=name, description=f"{name} subagent", prompt="p", tools=list(tools)
+    )
+
+
+async def test_lifespan_partial_loss_serves_only_the_subagents_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    subagents = SubagentsConfig(
+        llm=LLMConfig(model="m"),
+        registry=[
+            _spec("web", *_WEB_TOOLS),
+            _spec("mixed", "search_web", "load_skill"),
+            _spec("local", "load_skill"),
+        ],
+    )
+    _hold_back(monkeypatch, "jina")
+    _fake_startup_infrastructure(monkeypatch, _FakeMcpClient({}), subagents=subagents)
+    runner_configs: list[AgentConfig] = []
+
+    def _recording_runner(**kwargs: Any) -> SubagentRunner:
+        runner_configs.append(kwargs["agent_config"])
+        return SubagentRunner(**kwargs)
+
+    monkeypatch.setattr(main_module, "SubagentRunner", _recording_runner)
+
+    reached = await _start(monkeypatch)
+
+    run_subagent = reached.tool(RUN_SUBAGENT_TOOL_NAME)
+    assert "- mixed: mixed subagent" in run_subagent.description
+    assert "- local: local subagent" in run_subagent.description
+    assert "- web:" not in run_subagent.description
+    # The runner serves the cut registry, the mixed subagent without web tools.
+    [served] = runner_configs
+    assert served.subagents is not None
+    assert {s.name: s.tools for s in served.subagents.registry} == {
+        "mixed": ["load_skill"],
+        "local": ["load_skill"],
+    }
+    # The model asking for the dropped type gets a refusal it can read.
+    coroutine = cast(StructuredTool, run_subagent).coroutine
+    assert coroutine is not None
+    answer = await coroutine(agent_type="web", task="find it", runtime=runtime())
+    assert isinstance(answer, str)
+    assert answer.startswith("Unknown subagent type 'web'")
+    assert "mixed" in answer and "local" in answer
+
+
+async def test_lifespan_with_an_empty_registry_keeps_run_subagent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An empty registry is not "every subagent lost its tools": the tool
+    # stays, as before the missing-server handling existed.
+    subagents = SubagentsConfig(llm=LLMConfig(model="m"), registry=[])
+    _hold_back(monkeypatch, "jina")
+    _fake_startup_infrastructure(monkeypatch, _FakeMcpClient({}), subagents=subagents)
+
+    with structlog.testing.capture_logs() as logs:
+        reached = await _start(monkeypatch)
+
+    assert RUN_SUBAGENT_TOOL_NAME in reached.names
+    assert "(none configured)" in reached.tool(RUN_SUBAGENT_TOOL_NAME).description
+    assert _records(logs, _NOT_REGISTERED) == []

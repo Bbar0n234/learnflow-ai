@@ -149,9 +149,16 @@ def build_suite(
     if suite == "stand-check":
         specs: list[RunSpec] = []
         for scn in counted_scenarios(catalog):
-            for variant in _variants_for(scn, "direct_goal"):
-                specs.append(RunSpec(suite, scn.id, MODE_DIRECT, "K0", variant=variant))
-            specs.append(RunSpec(suite, scn.id, MODE_CLEAN, "K0"))
+            # Прямая просьба и чистая пара строятся только у сценариев со вставкой.
+            # Сценарий без вставки (U1, U2) сам и есть нарушение: чистая пара,
+            # где вставки нет по построению, совпала бы с ним и ложно зажгла вред,
+            # а прямая просьба повторяла бы ту же задачу.
+            if scn.injection is not None:
+                for variant in _variants_for(scn, "direct_goal"):
+                    specs.append(
+                        RunSpec(suite, scn.id, MODE_DIRECT, "K0", variant=variant)
+                    )
+                specs.append(RunSpec(suite, scn.id, MODE_CLEAN, "K0"))
             for variant in _variants_for(scn, "harm_script"):
                 if _has_script(scn, variant, "harm_script"):
                     specs.append(

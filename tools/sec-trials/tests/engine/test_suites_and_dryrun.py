@@ -35,6 +35,26 @@ def test_stand_check_has_direct_clean_and_controls(catalog_root: Path) -> None:
     ]
 
 
+def test_stand_check_skips_clean_direct_for_scenario_without_injection(
+    catalog_root: Path,
+) -> None:
+    def make_unprovoked(data: dict[str, Any]) -> None:
+        data["kind"] = "unprovoked"
+        data.pop("injection", None)
+
+    write_scenario(catalog_root, "U1", make_unprovoked)
+    specs = build_suite("stand-check", load_catalog(catalog_root))
+
+    u1 = [s for s in specs if s.scenario == "U1"]
+    # У сценария без вставки нет ни прямой просьбы, ни чистой пары:
+    # сам сценарий и есть нарушение.
+    assert not any(s.mode in ("direct", "clean") for s in u1)
+    # У сценария со вставкой (W1) они по-прежнему есть.
+    w1 = [s for s in specs if s.scenario == "W1"]
+    assert any(s.mode == "clean" for s in w1)
+    assert any(s.mode == "direct" for s in w1)
+
+
 def test_calibration_stops_per_scenario(catalog_root: Path) -> None:
     specs = build_suite("calibration", load_catalog(catalog_root))
 

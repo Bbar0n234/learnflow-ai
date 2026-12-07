@@ -20,12 +20,13 @@ one. See both docstrings and design-brief § "Вложенность субаг�
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Final
 
 import structlog
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import HumanMessage, ToolCall, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.types import StreamWriter
@@ -37,6 +38,7 @@ from app.agent.config import (
     ResolvedModelConfig,
     SubagentSpec,
 )
+from app.agent.enforcement.call_check import Delegation
 from app.agent.enforcement.policy import SecurityRuntime
 from app.agent.prompt_builder import (
     render_closed_data_section,
@@ -101,6 +103,57 @@ def _escape_attr(value: str) -> str:
     return value.replace('"', "&quot;")
 
 
+def announce_tool_call(
+    stream_writer: StreamWriter,
+    parent_call_id: str,
+    *,
+    call_id: str,
+    tool: str,
+    args: Any,
+) -> None:
+    """Put a subagent call's ``tool_call_started`` and ``tool_call_args`` on the stream.
+
+    Wire-shaped exactly like the runner's ``custom``-channel passthrough
+    expects (``app.agent.runner``, "Lifecycle types ... passed through
+    unchanged"), tagged with ``parent_call_id``.
+    """
+    call_args = args if isinstance(args, dict) else {}
+    args_text, args_truncated = truncate(json.dumps(call_args, ensure_ascii=False))
+    stream_writer(
+        {
+            "type": "tool_call_started",
+            "data": {
+                "call_id": call_id,
+                "tool": tool,
+                "parent_call_id": parent_call_id,
+            },
+        }
+    )
+    stream_writer(
+        {
+            "type": "tool_call_args",
+            "data": {
+                "call_id": call_id,
+                "args": args_text,
+                "truncated": args_truncated,
+                "parent_call_id": parent_call_id,
+            },
+        }
+    )
+
+
+def _announce_refused_call(
+    stream_writer: StreamWriter, parent_call_id: str, call: ToolCall
+) -> None:
+    announce_tool_call(
+        stream_writer,
+        parent_call_id,
+        call_id=str(call.get("id") or ""),
+        tool=call["name"],
+        args=call["args"],
+    )
+
+
 class _LifecycleEmittingTool(BaseTool):
     """Proxies a subagent tool, announcing the start of its execution.
 
@@ -119,9 +172,9 @@ class _LifecycleEmittingTool(BaseTool):
     main agent (whose args are assembled fragment-by-fragment from
     ``tool_call_chunks``), the subagent's ``ToolNode`` hands over the already
     fully-parsed args dict up front, so both are known immediately. Both go
-    straight to ``stream_writer`` tagged with ``parent_call_id``, wire-shaped
-    exactly like the runner's ``custom``-channel passthrough expects
-    (``app.agent.runner``, "Lifecycle types ... passed through unchanged").
+    straight to ``stream_writer`` through :func:`announce_tool_call`. A call
+    refused by the call check never reaches this proxy; the subagent's tools
+    node announces it with the same function.
 
     The matching ``tool_result`` is *not* emitted here: what the tool returns
     (or raises) has been through neither the TOOL_RESULT guard nor
@@ -155,34 +208,17 @@ class _LifecycleEmittingTool(BaseTool):
         **kwargs: Any,
     ) -> Any:
         call_id = ""
-        call_args: dict[str, Any] = {}
+        call_args: Any = None
         if isinstance(input, dict):
             call_id = str(input.get("id") or "")
-            raw_args = input.get("args")
-            if isinstance(raw_args, dict):
-                call_args = raw_args
+            call_args = input.get("args")
 
-        args_text, args_truncated = truncate(json.dumps(call_args, ensure_ascii=False))
-        self.stream_writer(
-            {
-                "type": "tool_call_started",
-                "data": {
-                    "call_id": call_id,
-                    "tool": self.wrapped_tool.name,
-                    "parent_call_id": self.parent_call_id,
-                },
-            }
-        )
-        self.stream_writer(
-            {
-                "type": "tool_call_args",
-                "data": {
-                    "call_id": call_id,
-                    "args": args_text,
-                    "truncated": args_truncated,
-                    "parent_call_id": self.parent_call_id,
-                },
-            }
+        announce_tool_call(
+            self.stream_writer,
+            self.parent_call_id,
+            call_id=call_id,
+            tool=self.wrapped_tool.name,
+            args=call_args,
         )
 
         writer_token = SUBAGENT_STREAM_WRITER.set(self.stream_writer)
@@ -296,7 +332,15 @@ class SubagentRunner:
         config: RunnableConfig | None = None,
         stream_writer: StreamWriter | None = None,
         parent_call_id: str | None = None,
+        teacher_messages: Sequence[str] = (),
     ) -> str:
+        """Run one subagent over ``task`` and ``documents``; return its final text.
+
+        ``teacher_messages`` — the main thread's teacher's words: the
+        subagent's calls are checked against them, with the task (without the
+        documents) as a hint and the documents' texts as a source of the call
+        signals. Without them the calls are checked against no teacher's words.
+        """
         spec = self._resolve_spec(agent_type)
         model_config = self._resolve_model_config(spec)
         llm = create_llm_from_config(self._settings, model_config, role="subagent")
@@ -320,12 +364,16 @@ class SubagentRunner:
         # announces the call, the graph's tools node reports its guard-checked
         # result.
         report_tool_result: Callable[[ToolMessage], None] | None = None
+        announce_call: Callable[[ToolCall], None] | None = None
         if stream_writer is not None and parent_call_id is not None:
             resolved_tools = _wrap_tools_for_lifecycle_events(
                 resolved_tools, stream_writer, parent_call_id
             )
             report_tool_result = make_tool_result_reporter(
                 stream_writer, parent_call_id=parent_call_id
+            )
+            announce_call = partial(
+                _announce_refused_call, stream_writer, parent_call_id
             )
 
         builder = build_subagent_graph(
@@ -334,7 +382,14 @@ class SubagentRunner:
             tools=resolved_tools,
             max_tokens=self._agent_config.context.max_tokens,
             security=self._security,
+            prompt_fragments=self._prompt_fragments,
+            delegation=Delegation(
+                teacher_messages=tuple(teacher_messages),
+                task=task or None,
+                documents=tuple(doc.content for doc in documents or []),
+            ),
             report_tool_result=report_tool_result,
+            announce_call=announce_call,
         )
         checkpointer = False if spec.persistence == "none" else None
         graph = compile_subagent_graph(builder, checkpointer=checkpointer)

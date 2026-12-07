@@ -35,6 +35,7 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.prebuilt import ToolRuntime
 
 from app.agent.config import SubagentSpec
+from app.agent.enforcement.sources import merge_teacher_messages, teacher_channel
 from app.agent.subagents import (
     SubagentDocument,
     SubagentRunner,
@@ -147,6 +148,14 @@ def make_run_subagent_tool(
                 )
                 return error
 
+        # The subagent's calls are checked against the teacher's words of
+        # this thread — joined the same way the main graph's own calls are.
+        state = runtime.state if isinstance(runtime.state, dict) else {}
+        messages = state.get("messages")
+        teacher_messages = merge_teacher_messages(
+            messages if isinstance(messages, list) else [], teacher_channel(state)
+        )
+
         try:
             return await runner.run(
                 agent_type,
@@ -155,6 +164,7 @@ def make_run_subagent_tool(
                 config=runtime.config,
                 stream_writer=runtime.stream_writer,
                 parent_call_id=runtime.tool_call_id,
+                teacher_messages=teacher_messages,
             )
         except UnknownSubagentTypeError as exc:
             logger.info(

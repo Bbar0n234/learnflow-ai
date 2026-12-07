@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Any, cast
 
 import pytest
+from app.agent.config import load_prompt_fragments
 from app.agent.subagents.graph import build_subagent_graph, compile_subagent_graph
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -56,6 +57,7 @@ def _graph(model: Any, tools: list[BaseTool]) -> Any:
         tools=tools,
         max_tokens=_MAX_TOKENS,
         security=security_runtime(),
+        prompt_fragments=load_prompt_fragments(),
     )
     return compile_subagent_graph(builder, checkpointer=False)
 

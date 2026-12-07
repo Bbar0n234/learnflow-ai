@@ -189,6 +189,7 @@ def subagent_react_graph() -> Callable[..., Any]:
             security=security_runtime(
                 guard, messages=SecurityMessages(redacted_tool_result=stub)
             ),
+            prompt_fragments=load_prompt_fragments(),
         )
         return compile_subagent_graph(builder, checkpointer=False)
 

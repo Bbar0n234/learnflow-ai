@@ -433,6 +433,7 @@ async def test_run_subagent_hands_its_own_writer_and_call_id_to_the_runner() -> 
             config: Any = None,
             stream_writer: Any = None,
             parent_call_id: str | None = None,
+            teacher_messages: Any = (),
         ) -> str:
             handed["stream_writer"] = stream_writer
             handed["parent_call_id"] = parent_call_id

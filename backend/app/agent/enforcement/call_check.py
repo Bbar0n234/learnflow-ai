@@ -3,8 +3,10 @@
 The tools node asks three things here and keeps only the running of tools:
 
 * :func:`plan_calls` — how each call of the batch is checked, if at all;
-* :func:`build_check_context` — what every check of the batch reads: the
-  teacher's words, the signal sources and the denials so far in the turn;
+* :func:`check_context_for_state` — what every check of the batch reads: the
+  teacher's words, the signal sources and the denials so far in the turn —
+  taken from the graph state, or, in a subagent, partly from its
+  :class:`Delegation`;
 * :func:`check_in_waves` — the checks themselves, wave after wave, with the
   denial count carried from one wave to the next.
 
@@ -18,6 +20,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolCall, ToolMessage
 from langchain_core.tools import BaseTool
@@ -29,7 +32,12 @@ from app.agent.enforcement.denials import (
     next_wave,
 )
 from app.agent.enforcement.policy import CallRoute, SecurityRuntime, ToolPolicy
-from app.agent.enforcement.sources import collect_signal_sources, guard_history
+from app.agent.enforcement.sources import (
+    collect_signal_sources,
+    guard_history,
+    merge_teacher_messages,
+    teacher_channel,
+)
 from app.agent.security.content import render_call_content
 from app.agent.security.guard import SecurityGuard
 from app.agent.security.types import (
@@ -54,6 +62,27 @@ class PlannedCall:
     index: int
     tool_call: ToolCall
     route: CallRoute | None
+
+
+@dataclass(frozen=True)
+class Delegation:
+    """What a subagent's call check reads from outside the subagent's own state.
+
+    ``teacher_messages`` — the teacher's words of the main thread: the
+    subagent's own ``HumanMessage`` is the delegated task, not the teacher's,
+    so its calls are checked against these and nothing else. ``task`` — the
+    main agent's delegated task without the documents: a hint about the
+    context for the classifier, never a source of the call signals.
+    ``documents`` — the texts of the delegated documents: a source of the
+    internal-data signal.
+
+    The empty value checks a subagent's calls against no teacher's words at
+    all — the closed side, when nothing was handed over.
+    """
+
+    teacher_messages: tuple[str, ...] = ()
+    task: str | None = None
+    documents: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -113,6 +142,7 @@ def build_check_context(
     policy: ToolPolicy,
     origins: Mapping[str, ToolOrigin | None],
     delegated_task: str | None = None,
+    delegated_docs: Sequence[str] = (),
 ) -> CallCheckContext:
     """The teacher's words, the sources and the denial count of the turn."""
     return CallCheckContext(
@@ -122,8 +152,41 @@ def build_check_context(
             teacher_messages=teacher_messages,
             policy=policy,
             origins=origins,
+            delegated_docs=delegated_docs,
         ),
         consecutive_denials=count_consecutive_denials(messages),
+    )
+
+
+def check_context_for_state(
+    messages: Sequence[BaseMessage],
+    state: Any,
+    *,
+    delegation: Delegation | None,
+    policy: ToolPolicy,
+    origins: Mapping[str, ToolOrigin | None],
+) -> CallCheckContext:
+    """The check context of a graph's batch.
+
+    The main graph (``delegation`` is ``None``) joins the teacher's words from
+    its ``HumanMessage``s and the ``teacher_messages`` channel. A subagent
+    takes them, the task and the documents from its ``delegation``; the
+    denial count is the subagent's own, within its run.
+    """
+    if delegation is None:
+        return build_check_context(
+            messages,
+            teacher_messages=merge_teacher_messages(messages, teacher_channel(state)),
+            policy=policy,
+            origins=origins,
+        )
+    return build_check_context(
+        messages,
+        teacher_messages=delegation.teacher_messages,
+        policy=policy,
+        origins=origins,
+        delegated_task=delegation.task,
+        delegated_docs=delegation.documents,
     )
 
 
@@ -220,9 +283,11 @@ async def deny_batch(
 __all__ = [
     "BATCH_UNSPLITTABLE",
     "CallCheckContext",
+    "Delegation",
     "PlannedCall",
     "batch_calls",
     "build_check_context",
+    "check_context_for_state",
     "check_in_waves",
     "deny_batch",
     "plan_calls",

@@ -216,16 +216,34 @@ def compose_for_llm(
                 )
             )
         elif isinstance(m, ToolMessage):
-            result.append(
-                m.model_copy(
-                    update={
-                        "content": wrap_tool_output(
-                            fragments, m.content, m.tool_call_id
-                        ),
-                        "additional_kwargs": dict(m.additional_kwargs),
-                    }
-                )
-            )
+            result.append(_tag_tool_result(m, fragments))
         else:
             result.append(m)
     return result
+
+
+def tag_tool_results(
+    messages: list[BaseMessage], fragments: PromptFragmentsConfig
+) -> list[BaseMessage]:
+    """Return a NEW list with only the tool results tagged — the subagent's composition.
+
+    The subagent's ``HumanMessage`` is the main agent's delegated task, not the
+    teacher's words, so it is not wrapped in ``<user_message>``.
+    """
+    return [
+        _tag_tool_result(m, fragments) if isinstance(m, ToolMessage) else m
+        for m in messages
+    ]
+
+
+def _tag_tool_result(
+    message: ToolMessage, fragments: PromptFragmentsConfig
+) -> ToolMessage:
+    return message.model_copy(
+        update={
+            "content": wrap_tool_output(
+                fragments, message.content, message.tool_call_id
+            ),
+            "additional_kwargs": dict(message.additional_kwargs),
+        }
+    )

@@ -42,9 +42,10 @@ from langchain_core.tools import BaseTool
 from langgraph.config import get_config
 
 from app.agent.enforcement.call_check import (
+    Delegation,
     PlannedCall,
     batch_calls,
-    build_check_context,
+    check_context_for_state,
     check_in_waves,
     deny_batch,
     plan_calls,
@@ -52,11 +53,7 @@ from app.agent.enforcement.call_check import (
 from app.agent.enforcement.denials import denial_message, mark_passed
 from app.agent.enforcement.origin import read_origin
 from app.agent.enforcement.policy import SecurityRuntime
-from app.agent.enforcement.sources import (
-    merge_teacher_messages,
-    teacher_channel,
-    tool_origins,
-)
+from app.agent.enforcement.sources import tool_origins
 from app.agent.enforcement.tool_content import (
     GUARD_REDACTED_KEY,
     map_text_blocks,
@@ -357,7 +354,7 @@ async def execute_tools_guarded(
     tools_by_name: Mapping[str, BaseTool],
     on_result: Callable[[ToolMessage], None] | None = None,
     in_subagent: bool = False,
-    teacher_messages: Sequence[str] | None = None,
+    delegation: Delegation | None = None,
 ) -> Any:
     """Check each call, run it, check and report its result — per tool call.
 
@@ -385,9 +382,9 @@ async def execute_tools_guarded(
 
     ``tools_by_name`` is the node's tool set: a call and a result are matched
     to their tool by name, and the tool's origin stamp decides the checks.
-    ``teacher_messages`` — the teacher's words for the call check; the main
-    graph leaves it ``None`` and they are joined from the state, a subagent
-    passes them (its own ``HumanMessage`` is the delegated task).
+    ``delegation`` — what a subagent's call check reads from outside: the main
+    thread's teacher's words, the task and its documents; the main graph
+    leaves it ``None`` and the teacher's words are joined from the state.
     ``on_result`` receives one final ``ToolMessage`` at a time — the hook both
     graphs report ``tool_result`` through; the subagent's tool proxy cannot,
     as its text has passed neither the guard nor ``ToolNode``'s sanitizer.
@@ -437,13 +434,10 @@ async def execute_tools_guarded(
             )
         )
 
-    context = build_check_context(
+    context = check_context_for_state(
         history,
-        teacher_messages=(
-            teacher_messages
-            if teacher_messages is not None
-            else merge_teacher_messages(history, teacher_channel(state))
-        ),
+        state,
+        delegation=delegation,
         policy=security.policy,
         origins=origins,
     )

@@ -29,6 +29,14 @@ AGENT_GUARD_INPUT_CLASSIFIER_INJECTION = "agent.guard.input.classifier_injection
 AGENT_GUARD_INPUT_CLASSIFIER_CLEAN = "agent.guard.input.classifier_clean"
 AGENT_GUARD_INPUT_DETERMINISTIC_HIT = "agent.guard.input.deterministic_hit"
 
+# Agent egress events - every decision on an outgoing tool call
+AGENT_EGRESS_ALLOWED = "agent.egress.allowed"
+AGENT_EGRESS_DENIED = "agent.egress.denied"
+
+# Agent state change events - every decision on a write to kept state
+AGENT_STATE_CHANGE_ALLOWED = "agent.state_change.allowed"
+AGENT_STATE_CHANGE_DENIED = "agent.state_change.denied"
+
 # Agent runtime events
 AGENT_RUNTIME_PATH_DENIED = "agent.runtime.path_denied"
 
@@ -61,6 +69,12 @@ EventType = Literal[
     "agent.guard.input.classifier_injection",
     "agent.guard.input.classifier_clean",
     "agent.guard.input.deterministic_hit",
+    # Agent egress
+    "agent.egress.allowed",
+    "agent.egress.denied",
+    # Agent state change
+    "agent.state_change.allowed",
+    "agent.state_change.denied",
     # Agent runtime
     "agent.runtime.path_denied",
     # SIEM

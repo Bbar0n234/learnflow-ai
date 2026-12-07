@@ -6,12 +6,13 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
+import structlog
 from langchain_core.language_models import BaseChatModel
 
 from app.agent.config import MCPServerConfig
 from app.agent.security.classifier import LLMClassifier
-from app.agent.security.config import checkpoint_configs
-from app.agent.security.detectors import DeterministicDetector, UnicodeDetector
+from app.agent.security.config import checkpoint_configs, disabled_free_rules
+from app.agent.security.detectors import build_call_signals, build_detectors
 from app.agent.security.guard import SecurityGuard
 from app.agent.security.input_log import GuardInputLog, JsonlGuardInputLog
 from app.agent.security.observer import GuardObserver
@@ -19,6 +20,8 @@ from app.agent.security.types import SecurityConfig
 from app.config import Settings
 from app.infra.llm import create_guard_llm
 from app.infra.prompt_provider import PromptProvider
+
+logger = structlog.get_logger()
 
 
 def collect_deployment_secrets(
@@ -28,7 +31,7 @@ def collect_deployment_secrets(
 
     An explicit list, not every secret-looking field: the app's API keys and
     signing secrets plus the keys of the built-in MCP servers. Empty values
-    are dropped; short ones are left to the signal that uses the set.
+    are dropped; short ones are dropped by the credentials signal.
     """
     values = [
         settings.llm_api_key,
@@ -61,10 +64,13 @@ def build_security_guard(
 
     ``classifier_llm`` replaces the model built from
     ``security_config.llm_classifier`` (tests and the stand pass a fake).
-    ``deployment_secrets`` is accepted now and consumed by the credentials
-    signal. The fail mode, the time limit of one check and the input log
-    path come from ``settings``.
+    ``deployment_secrets`` feed the credentials signal. The fail mode, the
+    time limit of one check and the input log path come from ``settings``.
+    Every free rule switched off in ``security.yaml`` is reported at build
+    time: a protection must not go missing unnoticed.
     """
+    for rule in disabled_free_rules(security_config):
+        logger.warning("security free rule disabled", rule=rule)
     classifier: LLMClassifier | None = None
     if settings.llm_defense_enabled:
         llm = classifier_llm or create_guard_llm(settings, security_config)
@@ -74,15 +80,15 @@ def build_security_guard(
             security_config=security_config,
             checkpoint_configs=checkpoint_configs(security_config),
         )
-    detectors: list[DeterministicDetector] = [UnicodeDetector()]
     input_log: GuardInputLog | None = None
     if settings.guard_input_log_path:
         input_log = JsonlGuardInputLog(Path(settings.guard_input_log_path))
     return SecurityGuard(
-        detectors=detectors,
+        detectors=build_detectors(security_config),
         classifier=classifier,
         observer=GuardObserver(enabled=langfuse_enabled),
         config=security_config,
+        call_signals=build_call_signals(security_config, deployment_secrets),
         fail_mode=settings.guard_fail_mode,
         timeout_seconds=settings.llm_guard_timeout_seconds,
         input_log=input_log,

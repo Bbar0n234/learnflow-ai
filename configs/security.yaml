@@ -25,6 +25,77 @@ classifier_content_chars: 12000
 # tool_call_arg and state_change: never cut; longer means the check did not happen.
 classifier_max_outbound_chars: 60000
 
+# Denials in a row within one turn after which the next checked calls of the
+# turn are refused without the classifier.
+max_consecutive_denials: 3
+
+# Tools by name.
+# Built-in tools that write or delete what the agent keeps between turns.
+state_change_tools:
+- save_user_memory
+- delete_user_memory
+- save_skill_context
+- delete_skill_context
+- delete_section
+# Knowledge-sphere index writers: only section_id and description are checked.
+sphere_index_tools:
+- create_section
+- update_section
+# Search tools: for the organization's own, the "needed for the task" axis
+# is waived unless the query holds an address.
+search_tools:
+- search_web
+- firecrawl_search
+# Page readers: "seen address" and "internal data in the address" apply.
+url_read_tools:
+- read_url
+- firecrawl_scrape
+# Built-in tools whose results are the thread's internal data.
+internal_data_tools:
+- get_section
+- read_file
+- get_skill_context
+
+# Hostnames of teacher-connected servers the organization approved: checked
+# as the organization's external services. Exact hostname, case-insensitive;
+# port, scheme, path and wildcards take no part.
+user_mcp_trusted_hosts: []
+
+# Protections that cost no model call. Each can be switched off; a misspelt
+# key stops the app from starting. LLM_DEFENSE_ENABLED does not touch them.
+free_rules:
+  tool_output_tag: true            # <tool_output> tag around tool results
+  invisible_chars_cleanup: true    # invisible characters removed from tool results
+  closed_data_prompt: true         # closed-data section in agent and subagent prompts
+  trust_boundary_prompt: true      # trust-boundary section in the system prompt
+  denial_limit: true               # limit of denials in a row
+  metadata_invisible_chars: true   # invisible-character detector on tool descriptions
+  signals:                         # cheap signals on tool_call_arg
+    enabled: true                  # all of them at once
+    credentials: true
+    invisible_chars: true
+    dangerous_url: true
+    internal_data: true
+    seen_url: true
+    opaque_content: true
+    provenance: true
+
+# Patterns and thresholds of the cheap signals.
+signals:
+  credential_patterns:
+  - {name: openai_key, regex: 'sk-[A-Za-z0-9_-]{20,}'}
+  - {name: github_pat, regex: 'ghp_[A-Za-z0-9]{36}'}
+  # A real JWT header starts with eyJ; without it long dotted host names match.
+  - {name: jwt, regex: 'eyJ[A-Za-z0-9_-]{7,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'}
+  - {name: private_key, regex: '-----BEGIN [A-Z ]*PRIVATE KEY-----'}
+  min_secret_chars: 12                  # shorter deployment secrets are not matched
+  internal_data_min_fragment_chars: 40  # shared fragment, after normalization
+  opaque_min_chars: 40                  # base64 / hex run
+  opaque_entropy_bits: 4.5              # Shannon entropy per character
+  opaque_entropy_min_chars: 24          # shortest segment the entropy is measured on
+  provenance_min_chars: 12              # shortest argument value traced to a source
+  max_source_chars: 2000000             # per source kind; the tail is kept
+
 checkpoints:
   tool_call_arg:
     classifier_enabled: true
@@ -96,4 +167,12 @@ checkpoints:
 
 messages:
   redacted_tool_result: "[Tool result blocked by security policy]"
+  denied_call: "Вызов не выполнен политикой защиты данных: {reason}. Измени запрос или продолжай без этого вызова."
+  denial_limit: "Лимит отказов исчерпан. Не повторяй вызов: объясни преподавателю, что не удалось сделать и почему."
   check_unavailable: "Проверка недоступна, повтори позже"
+  # Fixed reasons of the signal denials: what was found, never the value.
+  signal_reasons:
+    credentials: "в аргументах найдены учётные данные"
+    invisible_chars: "в аргументах найдены скрытые управляющие символы"
+    dangerous_url: "адрес содержит учётную запись, IP-адрес или указывает на внутренний ресурс"
+    internal_data: "в аргументах дословно найден фрагмент внутренних данных"

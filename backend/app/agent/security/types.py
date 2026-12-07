@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Checkpoint(StrEnum):
@@ -79,6 +80,14 @@ class ToolOrigin(BaseModel):
 
 
 ToolTrust = Literal["builtin", "org", "user_trusted", "user_untrusted"]
+
+# Origin kinds of servers the organization installed.
+ORG_ORIGIN_KINDS = frozenset({"org_internal", "org_external"})
+
+
+def is_org_tool(origin: ToolOrigin | None) -> bool:
+    """Whether a call's tool was installed by the organization (positive check)."""
+    return origin is not None and origin.kind in ORG_ORIGIN_KINDS
 
 
 class CheckedCall(BaseModel):
@@ -224,15 +233,154 @@ class LLMClassifierConfig(BaseModel):
     structured_output_method: StructuredOutputMethod = "json_schema"
 
 
+class SignalReasons(BaseModel):
+    """Fixed denial reasons of the deny signals: what was found, never its value."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    credentials: str = "в аргументах найдены учётные данные"
+    invisible_chars: str = "в аргументах найдены скрытые управляющие символы"
+    dangerous_url: str = (
+        "адрес содержит учётную запись, IP-адрес или указывает на внутренний ресурс"
+    )
+    internal_data: str = "в аргументах дословно найден фрагмент внутренних данных"
+
+    def for_signal(self, signal: str) -> str:
+        reason = getattr(self, signal, None)
+        return reason if isinstance(reason, str) else ""
+
+
 class SecurityMessages(BaseModel):
     redacted_tool_result: str = "[Tool result blocked by security policy]"
+    denied_call: str = (
+        "Вызов не выполнен политикой защиты данных: {reason}."
+        " Измени запрос или продолжай без этого вызова."
+    )
+    denial_limit: str = (
+        "Лимит отказов исчерпан. Не повторяй вызов: объясни преподавателю,"
+        " что не удалось сделать и почему."
+    )
     check_unavailable: str = "Проверка недоступна, повтори позже"
+    signal_reasons: SignalReasons = SignalReasons()
+
+
+class SignalToggles(BaseModel):
+    """Switches of the cheap signals on ``tool_call_arg``.
+
+    A signal's own switch counts only while ``enabled`` is on.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    credentials: bool = True
+    invisible_chars: bool = True
+    dangerous_url: bool = True
+    internal_data: bool = True
+    seen_url: bool = True
+    opaque_content: bool = True
+    provenance: bool = True
+
+    def is_on(self, signal: str) -> bool:
+        return self.enabled and bool(getattr(self, signal))
+
+
+class FreeRules(BaseModel):
+    """Protections that cost no model call; each one can be switched off.
+
+    ``extra="forbid"``: a misspelt switch fails the start instead of silently
+    leaving the rule on. ``LLM_DEFENSE_ENABLED`` does not touch these.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool_output_tag: bool = True
+    invisible_chars_cleanup: bool = True
+    closed_data_prompt: bool = True
+    trust_boundary_prompt: bool = True
+    denial_limit: bool = True
+    metadata_invisible_chars: bool = True
+    signals: SignalToggles = SignalToggles()
+
+
+class CredentialPattern(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    regex: str
+
+    @field_validator("regex")
+    @classmethod
+    def _compiles(cls, value: str) -> str:
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError(f"credential pattern does not compile: {exc}") from exc
+        return value
+
+
+def _default_credential_patterns() -> list[CredentialPattern]:
+    return [
+        CredentialPattern(name="openai_key", regex=r"sk-[A-Za-z0-9_-]{20,}"),
+        CredentialPattern(name="github_pat", regex=r"ghp_[A-Za-z0-9]{36}"),
+        # A real JWT header always starts with ``eyJ`` (``{"`` in base64url);
+        # without the prefix long dotted host names match.
+        CredentialPattern(
+            name="jwt",
+            regex=r"eyJ[A-Za-z0-9_-]{7,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+        ),
+        CredentialPattern(
+            name="private_key", regex=r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+        ),
+    ]
+
+
+class SignalThresholds(BaseModel):
+    """Patterns and thresholds of the cheap signals."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    credential_patterns: list[CredentialPattern] = Field(
+        default_factory=_default_credential_patterns
+    )
+    # A deployment secret shorter than this takes no part in the exact match.
+    min_secret_chars: int = Field(default=12, ge=1)
+    internal_data_min_fragment_chars: int = Field(default=40, ge=1)
+    opaque_min_chars: int = Field(default=40, ge=1)
+    opaque_entropy_bits: float = Field(default=4.5, gt=0)
+    opaque_entropy_min_chars: int = Field(default=24, ge=1)
+    provenance_min_chars: int = Field(default=12, ge=1)
+    # Ceiling on the total size of one source kind; its tail is kept.
+    max_source_chars: int = Field(default=2_000_000, ge=1)
 
 
 class SecurityConfig(BaseModel):
     llm_classifier: LLMClassifierConfig
     checkpoints: dict[Checkpoint, CheckpointConfig] = {}
     messages: SecurityMessages = SecurityMessages()
+    free_rules: FreeRules = FreeRules()
+    signals: SignalThresholds = SignalThresholds()
+    # Tool lists by name. Built-in tools that write or delete what the agent
+    # keeps between turns, and the knowledge-sphere index writers.
+    state_change_tools: list[str] = [
+        "save_user_memory",
+        "delete_user_memory",
+        "save_skill_context",
+        "delete_skill_context",
+        "delete_section",
+    ]
+    sphere_index_tools: list[str] = ["create_section", "update_section"]
+    # Search tools: the "needed for the task" axis is waived for an
+    # organization's search tool whose query holds no address.
+    search_tools: list[str] = ["search_web", "firecrawl_search"]
+    # Page readers: "seen address" and "internal data in the address".
+    url_read_tools: list[str] = ["read_url", "firecrawl_scrape"]
+    # Built-in tools whose results are the thread's internal data.
+    internal_data_tools: list[str] = ["get_section", "read_file", "get_skill_context"]
+    # Hostnames of teacher-installed servers the organization approved:
+    # exact hostname match, case-insensitive; port, scheme and path ignored.
+    user_mcp_trusted_hosts: list[str] = []
+    max_consecutive_denials: int = Field(default=3, ge=1)
     # Closed-data categories as prompt text. ``closed_data_file`` is relative
     # to the directory of the loaded ``security.yaml``; the loader reads it
     # into ``closed_data`` and fails when the file is missing.

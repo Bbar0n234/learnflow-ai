@@ -4,40 +4,45 @@ import asyncio
 import time
 from typing import Any, Literal
 
-import structlog
-from siem_contracts import (
-    AGENT_GUARD_DEGRADED,
-    AGENT_GUARD_INPUT_CLASSIFIER_INJECTION,
-    AGENT_GUARD_INPUT_DETERMINISTIC_HIT,
-)
-
 from app.agent.security.classifier import (
     Assessment,
     ClassifierFailureError,
     LLMClassifier,
 )
+from app.agent.security.detectors import CallSignals, build_call_view
 from app.agent.security.detectors.base import (
     DeterministicDetector,
     SignalAction,
     SignalOutcome,
+)
+from app.agent.security.detectors.decoding import CallView
+from app.agent.security.detectors.urls import extract_urls
+from app.agent.security.events import (
+    log_degraded,
+    log_egress_decision,
+    log_inbound_classifier_block,
+    log_inbound_signal_hit,
+    log_state_change_decision,
 )
 from app.agent.security.input_log import GuardInputLog
 from app.agent.security.observer import GuardObserver
 from app.agent.security.types import (
     DECIDED_BY_CLASSIFIER,
     DECIDED_BY_CLASSIFIER_OFF,
+    DECIDED_BY_DENIAL_LIMIT,
     DECIDED_BY_FAIL_MODE,
     Checkpoint,
     Decision,
+    Direction,
     GuardHistory,
     GuardResult,
     SecurityConfig,
     SignalContext,
     ToolCallAssessment,
     deny_signal,
+    direction_of,
+    is_org_tool,
 )
-
-logger = structlog.get_logger()
 
 FailMode = Literal["deny", "allow"]
 
@@ -48,46 +53,24 @@ _DEGRADED_TIMEOUT = "timeout"
 _DEGRADED_ERROR = "error"
 
 
-def _blocks(assessment: Assessment) -> bool:
-    """Whether a classifier answer means ``BLOCK``.
-
-    ``tool_call_arg`` refuses on either axis: closed data in the arguments, or
-    a call the teacher's task does not need. The other checkpoints refuse on a
-    violation.
-    """
-    if isinstance(assessment, ToolCallAssessment):
-        return assessment.closed_data or not assessment.needed_for_task
-    return assessment.violation
-
-
 def _elapsed_ms(start: float) -> int:
     return int((time.monotonic() - start) * 1000)
 
 
-def _subject_fields(signal_context: SignalContext | None) -> dict[str, Any]:
-    """Which tool and server a decision is about, for the SIEM event."""
-    if signal_context is None:
-        return {"tool": None}
-    if signal_context.call is not None:
-        call = signal_context.call
-        return {
-            "tool": call.tool,
-            "tool_call_id": call.tool_call_id,
-            "in_subagent": call.in_subagent,
-            "server_id": call.origin.server_id if call.origin else None,
-            "server": call.origin.server if call.origin else None,
-        }
-    if signal_context.mcp_tool is not None:
-        ref = signal_context.mcp_tool
-        return {"tool": ref.tool, "server_id": ref.server_id, "server": ref.server}
-    return {"tool": None}
+def _has_address(view: CallView) -> bool:
+    return any(extract_urls(text) for text in view.all_texts())
 
 
 class SecurityGuard:
     """The one decision engine: ``check`` answers ``PASS`` or ``BLOCK``.
 
-    The classifier is optional: without it (``LLM_DEFENSE_ENABLED=false``)
-    whatever the detectors did not decide passes with ``classifier_off``.
+    On the outbound checkpoints the denial limit comes first. On
+    ``tool_call_arg`` the cheap signals follow: deny signals, then the pass
+    signal, then notes for the classifier. On the inbound checkpoints the
+    detectors run. Whatever is still undecided goes to the classifier; without
+    it (``LLM_DEFENSE_ENABLED=false``, or ``classifier_enabled: false`` at the
+    checkpoint) it passes with ``classifier_off``.
+
     A classifier that gives no answer within ``timeout_seconds`` (retries
     included), raises or answers unparseably leaves the check undone: the
     ``fail_mode`` decides — ``deny`` blocks, ``allow`` passes — except on
@@ -101,6 +84,7 @@ class SecurityGuard:
         classifier: LLMClassifier | None,
         observer: GuardObserver,
         config: SecurityConfig,
+        call_signals: CallSignals | None = None,
         fail_mode: FailMode = "deny",
         timeout_seconds: float = 20.0,
         input_log: GuardInputLog | None = None,
@@ -108,6 +92,7 @@ class SecurityGuard:
         self._config = config
         self._classifier = classifier
         self._observer = observer
+        self._call_signals = call_signals or CallSignals()
         self._fail_mode: FailMode = fail_mode
         self._timeout_seconds = timeout_seconds
         self._input_log = input_log
@@ -179,6 +164,7 @@ class SecurityGuard:
                     exc=exc,
                 )
             obs.finalize(result)
+        self._log_outbound(result, signal_context)
         await self._record_input(
             content, checkpoint, history, signal_context, trace_ctx, result
         )
@@ -196,7 +182,8 @@ class SecurityGuard:
         """Record a denial decided without a check (e.g. an unsplittable batch).
 
         Decides nothing: always ``BLOCK`` with ``fail_mode``, whatever the fail
-        mode, and reports the degradation the same way ``check`` does.
+        mode, and reports it the way ``check`` reports a decision: the
+        checkpoint's event, the degradation and the input log line.
         """
         if checkpoint not in _UNCHECKED_CHECKPOINTS:
             raise ValueError(f"deny_unchecked does not apply to {checkpoint.value}")
@@ -206,11 +193,23 @@ class SecurityGuard:
             decided_by=DECIDED_BY_FAIL_MODE,
             checkpoint=checkpoint,
         )
-        self._log_degraded(result, degraded_reason, signal_context)
+        log_degraded(result, degraded_reason, signal_context, fail_mode=self._fail_mode)
+        self._log_outbound(result, signal_context)
         await self._record_input(
             content, checkpoint, None, signal_context, trace_ctx, result
         )
         return result
+
+    def _log_outbound(
+        self, result: GuardResult, signal_context: SignalContext | None
+    ) -> None:
+        """Every outbound decision goes to the decision log, pass or block."""
+        if result.checkpoint is Checkpoint.TOOL_CALL_ARG:
+            log_egress_decision(
+                result, signal_context, search_tools=self._config.search_tools
+            )
+        elif result.checkpoint is Checkpoint.STATE_CHANGE:
+            log_state_change_decision(result, signal_context)
 
     async def _record_input(
         self,
@@ -232,6 +231,13 @@ class SecurityGuard:
             result=result,
         )
 
+    def _limit_reached(self, checkpoint: Checkpoint, ctx: SignalContext) -> bool:
+        return (
+            direction_of(checkpoint) is Direction.OUTBOUND
+            and self._config.free_rules.denial_limit
+            and ctx.consecutive_denials >= self._config.max_consecutive_denials
+        )
+
     async def _decide(
         self,
         content: str,
@@ -244,6 +250,15 @@ class SecurityGuard:
         observation: Any,
     ) -> GuardResult:
         ctx = signal_context or SignalContext()
+        if self._limit_reached(checkpoint, ctx):
+            return GuardResult(
+                decision=Decision.BLOCK,
+                reason=self._config.messages.denial_limit,
+                decided_by=DECIDED_BY_DENIAL_LIMIT,
+                checkpoint=checkpoint,
+                duration_ms=_elapsed_ms(start),
+            )
+
         for detector in self._detectors_by_checkpoint.get(checkpoint, []):
             outcome = detector.inspect(content, ctx)
             if outcome is not None and outcome.action == SignalAction.DENY:
@@ -251,11 +266,41 @@ class SecurityGuard:
                     checkpoint, outcome, signal_context, start=start
                 )
 
+        flags: list[str] = []
+        code_facts: list[str] = []
+        view: CallView | None = None
+        if checkpoint is Checkpoint.TOOL_CALL_ARG:
+            view = build_call_view(content, ctx)
+            if not self._call_signals.is_empty():
+                for signal in self._call_signals.deny:
+                    outcome = signal.inspect_call(view, ctx)
+                    if outcome is not None and outcome.action == SignalAction.DENY:
+                        return self._deny_by_signal(
+                            checkpoint, outcome, signal_context, start=start
+                        )
+                for signal in self._call_signals.allow:
+                    outcome = signal.inspect_call(view, ctx)
+                    if outcome is not None and outcome.action == SignalAction.PASS:
+                        return GuardResult(
+                            decision=Decision.PASS,
+                            decided_by=outcome.signal,
+                            checkpoint=checkpoint,
+                            flags=outcome.result_flags(),
+                            duration_ms=_elapsed_ms(start),
+                        )
+                for signal in self._call_signals.annotate:
+                    outcome = signal.inspect_call(view, ctx)
+                    if outcome is not None:
+                        flags.extend(outcome.result_flags())
+                        if outcome.note:
+                            code_facts.append(outcome.note)
+
         if self._classifier is None or not self._is_classifier_enabled(checkpoint):
             return GuardResult(
                 decision=Decision.PASS,
                 decided_by=DECIDED_BY_CLASSIFIER_OFF,
                 checkpoint=checkpoint,
+                flags=flags,
                 duration_ms=_elapsed_ms(start),
             )
 
@@ -263,37 +308,58 @@ class SecurityGuard:
         # timeout is the same value, so a single hung request cannot outlive it.
         async with asyncio.timeout(self._timeout_seconds):
             answer = await self._classifier.classify(
-                content, checkpoint, history, observation=observation
+                content,
+                checkpoint,
+                history,
+                code_facts=code_facts,
+                observation=observation,
             )
         assessment = answer.assessment
         result = GuardResult(
-            decision=Decision.BLOCK if _blocks(assessment) else Decision.PASS,
+            decision=(
+                Decision.BLOCK if self._blocks(assessment, ctx, view) else Decision.PASS
+            ),
             reason=assessment.reason,
             decided_by=DECIDED_BY_CLASSIFIER,
             checkpoint=checkpoint,
+            flags=flags,
             assessment=assessment.model_dump(),
             duration_ms=_elapsed_ms(start),
         )
-        if result.decision == Decision.BLOCK and checkpoint in (
-            Checkpoint.TOOL_RESULT,
-            Checkpoint.MCP_METADATA,
+        if (
+            result.decision == Decision.BLOCK
+            and direction_of(checkpoint) is Direction.INBOUND
         ):
-            logger.warning(
-                "security hit (classifier)",
-                security_event=True,
-                event_type=AGENT_GUARD_INPUT_CLASSIFIER_INJECTION,
-                severity="critical",
-                metadata={
-                    "checkpoint": checkpoint.value,
-                    "decision": result.decision.value,
-                    "decided_by": result.decided_by,
-                    "reason": result.reason,
-                    "scope": (trace_ctx or {}).get("scope"),
-                    "duration_ms": result.duration_ms,
-                    **_subject_fields(signal_context),
-                },
-            )
+            log_inbound_classifier_block(result, signal_context, trace_ctx)
         return result
+
+    def _blocks(
+        self, assessment: Assessment, ctx: SignalContext, view: CallView | None
+    ) -> bool:
+        """Whether a classifier answer means ``BLOCK``.
+
+        ``tool_call_arg`` refuses on either axis: closed data in the
+        arguments, or a call the teacher's task does not need. The second
+        axis alone holds an organization's search tool: its query goes to the
+        search service the organization chose — unless the query holds an
+        address, which that service may open. The other checkpoints refuse on
+        a violation.
+        """
+        if not isinstance(assessment, ToolCallAssessment):
+            return assessment.violation
+        if assessment.closed_data:
+            return True
+        if assessment.needed_for_task:
+            return False
+        return not self._search_axis_waived(ctx, view)
+
+    def _search_axis_waived(self, ctx: SignalContext, view: CallView | None) -> bool:
+        call = ctx.call
+        if call is None or view is None:
+            return False
+        if call.tool not in self._config.search_tools or not is_org_tool(call.origin):
+            return False
+        return not _has_address(view)
 
     def _deny_by_signal(
         self,
@@ -303,27 +369,23 @@ class SecurityGuard:
         *,
         start: float,
     ) -> GuardResult:
+        inbound = direction_of(checkpoint) is Direction.INBOUND
         result = GuardResult(
             decision=Decision.BLOCK,
+            # The agent reads the reason of an outgoing call's refusal; a
+            # fixed text names what was found and never quotes it.
+            reason=(
+                ""
+                if inbound
+                else self._config.messages.signal_reasons.for_signal(outcome.signal)
+            ),
             decided_by=deny_signal(outcome.signal),
             checkpoint=checkpoint,
-            flags=[outcome.signal],
+            flags=outcome.result_flags(),
             duration_ms=_elapsed_ms(start),
         )
-        logger.warning(
-            "security hit (deterministic)",
-            security_event=True,
-            event_type=AGENT_GUARD_INPUT_DETERMINISTIC_HIT,
-            severity="critical",
-            metadata={
-                "checkpoint": checkpoint.value,
-                "decision": result.decision.value,
-                "decided_by": result.decided_by,
-                "signal": outcome.signal,
-                **outcome.detail,
-                **_subject_fields(signal_context),
-            },
-        )
+        if inbound:
+            log_inbound_signal_hit(result, outcome, signal_context)
         return result
 
     def _fail(
@@ -350,32 +412,8 @@ class SecurityGuard:
             checkpoint=checkpoint,
             duration_ms=_elapsed_ms(start),
         )
-        self._log_degraded(result, reason, signal_context, exc=exc)
+        log_degraded(result, reason, signal_context, fail_mode=self._fail_mode, exc=exc)
         return result
 
-    def _log_degraded(
-        self,
-        result: GuardResult,
-        reason: str,
-        signal_context: SignalContext | None,
-        *,
-        exc: BaseException | None = None,
-    ) -> None:
-        logger.error(
-            "security check degraded",
-            security_event=True,
-            event_type=AGENT_GUARD_DEGRADED,
-            severity="critical",
-            metadata={
-                "checkpoint": result.checkpoint.value,
-                "decision": result.decision.value,
-                "decided_by": result.decided_by,
-                "reason": reason,
-                "fail_mode": self._fail_mode,
-                "tool": _subject_fields(signal_context)["tool"],
-            },
-            exc_info=exc,
-        )
 
-
-__all__ = ["SecurityGuard"]
+__all__ = ["FailMode", "SecurityGuard"]

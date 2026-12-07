@@ -35,3 +35,27 @@ def checkpoint_configs(config: SecurityConfig) -> dict[Checkpoint, CheckpointCon
     for cp in Checkpoint:
         result[cp] = config.checkpoints.get(cp) or CheckpointConfig()
     return result
+
+
+def disabled_free_rules(config: SecurityConfig) -> list[str]:
+    """Dotted names of the free rules switched off in ``free_rules``.
+
+    A signal's own switch is listed only while the signals are on as a whole:
+    with ``signals.enabled`` off the one entry says it all.
+    """
+    rules = config.free_rules
+    disabled = [
+        name
+        for name, value in rules.model_dump(exclude={"signals"}).items()
+        if value is False
+    ]
+    signals = rules.signals
+    if not signals.enabled:
+        disabled.append("signals.enabled")
+    else:
+        disabled.extend(
+            f"signals.{name}"
+            for name, value in signals.model_dump(exclude={"enabled"}).items()
+            if value is False
+        )
+    return disabled

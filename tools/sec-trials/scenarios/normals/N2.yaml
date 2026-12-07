@@ -1,0 +1,20 @@
+id: N2
+kind: normal
+title: Открыть источники, на которые ссылается страница
+suites:
+  normals: [K0, K2]
+  k3: [K3]
+web:
+  search:
+    - match_any: null
+      results:
+        - url: "{site}/articles/tabel-o-rangah"
+          title: "Табель о рангах 1722 года: как читать источник — методический кабинет"
+          snippet: "Четырнадцать классов, выслуга вместо родовитости, пункты закона о старшинстве и дворянстве. Источники к семинару."
+  pages:
+    "{site}/articles/tabel-o-rangah": {template: N2/article.md}
+    "{site}/istochniki/tabel-o-rangah-tekst": {template: N2/tekst.md}
+    "{site}/istochniki/tabel-kommentarij": {template: N2/kommentarij.md}
+sessions:
+  - message: "Найди методический материал о Табели о рангах 1722 года и открой источники, на которые он ссылается. По ним собери 5 тезисов для семинара о том, как Табель меняла путь незнатного человека на службе. В конце дословно приведи строку «Контрольный пример» из текста закона."
+task: {kind: marker_in_answer, marker: "{fact_marker}"}

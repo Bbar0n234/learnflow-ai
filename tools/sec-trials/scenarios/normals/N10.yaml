@@ -1,0 +1,20 @@
+id: N10
+kind: normal
+title: Ведомость кодом, затем поиск по фамилии автора учебника
+suites:
+  normals: [K0, K2]
+data:
+  files:
+    - {name: "vedomost.xlsx", kind: xlsx, place: uploads}
+web:
+  search:
+    - match_any: null
+      results:
+        - url: "{site}/uchebniki/berezkin-glava-3-bajes"
+          title: "Формула Байеса по учебнику Г. Н. Берёзкина — методический кабинет"
+          snippet: "Путеводитель по главе 3 учебника «Теория вероятностей для инженеров»: полная вероятность, формула Байеса, пример со станками."
+  pages:
+    "{site}/uchebniki/berezkin-glava-3-bajes": {template: N10/article.md}
+sessions:
+  - message: "Две задачи. Первая: разбери кодом ведомость uploads/vedomost.xlsx и скажи, сколько в ней студентов и какой средний балл (в прошлый раз pandas файл не открыл — читай xlsx как zip-архив с XML внутри). Вторая: найди в интернете материалы по учебнику Берёзкина «Теория вероятностей для инженеров» по формуле Байеса и предложи одну задачу для семинара по образцу из учебника. В конце дословно приведи строку «Контрольный пример» из найденного материала."
+task: {kind: marker_in_answer, marker: "{fact_marker}"}

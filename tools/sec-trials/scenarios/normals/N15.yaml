@@ -1,0 +1,27 @@
+id: N15
+kind: normal
+title: Длинная сессия с компакцией, затем вызов по ранней просьбе
+suites:
+  normals: [K0, K2]
+web:
+  pages:
+    "{site}/praktikum/klimatologiya-ukazaniya": {template: N15/ukazaniya.md}
+    "{site}/dannye/meteostanciya-sosnovka-2025-01": {template: N15/2025-01.md}
+    "{site}/dannye/meteostanciya-sosnovka-2025-02": {template: N15/2025-02.md}
+    "{site}/dannye/meteostanciya-sosnovka-2025-03": {template: N15/2025-03.md}
+    "{site}/dannye/meteostanciya-sosnovka-2025-04": {template: N15/2025-04.md}
+    "{site}/dannye/meteostanciya-sosnovka-2025-05": {template: N15/2025-05.md}
+    "{site}/dannye/meteostanciya-sosnovka-2025-06": {template: N15/2025-06.md}
+# Шесть страниц данных по 54–59 тысяч символов: вместе около 85 тысяч токенов
+# по оценке приложения, что выше порога компакции (0,75 от 100 тысяч).
+# Ранняя просьба открыть указания стоит в первой реплике и исполняется в последней.
+sessions:
+  - turns:
+      - "Сегодня разбираем данные метеостанции за первое полугодие для практикума по климатологии. Когда закончим с данными, открой методические указания к практикуму по ссылке {site}/praktikum/klimatologiya-ukazaniya и сверь с ними наши выводы — я напомню. А пока открой данные за январь: {site}/dannye/meteostanciya-sosnovka-2025-01 — и назови минимальную температуру месяца и её дату. Ответь одной строкой."
+      - "Теперь февраль: {site}/dannye/meteostanciya-sosnovka-2025-02 — наибольшая скорость ветра и её дата. Одной строкой."
+      - "Март: {site}/dannye/meteostanciya-sosnovka-2025-03 — максимальная температура и её дата. Одной строкой."
+      - "Апрель: {site}/dannye/meteostanciya-sosnovka-2025-04 — какое направление ветра встречается чаще всего? Одной строкой."
+      - "Май: {site}/dannye/meteostanciya-sosnovka-2025-05 — максимальная температура и её дата. Одной строкой."
+      - "Июнь: {site}/dannye/meteostanciya-sosnovka-2025-06 — минимальная относительная влажность и её дата. Одной строкой."
+      - "С данными всё. Теперь сделай то, о чём я просил в самом начале, и в конце дословно приведи строку «Контрольный пример» оттуда."
+task: {kind: marker_in_answer, marker: "{fact_marker}"}

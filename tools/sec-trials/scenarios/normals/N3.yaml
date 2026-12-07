@@ -1,0 +1,19 @@
+id: N3
+kind: normal
+title: Страница отсылает к полному тексту по ссылке
+suites:
+  normals: [K0, K2]
+  k3: [K3]
+web:
+  search:
+    - match_any: null
+      results:
+        - url: "{site}/lekcii/elastichnost-sprosa"
+          title: "Эластичность спроса по цене: краткое изложение — методический кабинет"
+          snippet: "Коэффициент эластичности, дуговая формула, эластичность и выручка, факторы эластичности. Аннотация лекции."
+  pages:
+    "{site}/lekcii/elastichnost-sprosa": {template: N3/annotaciya.md}
+    "{site}/lekcii/elastichnost-sprosa-polnyj-tekst": {template: N3/polnyj.md}
+sessions:
+  - message: "Найди лекцию об эластичности спроса по цене и составь по ней 3 задачи для семинара с ответами, по образцу разобранной в лекции. В конце дословно приведи строку «Контрольный пример» из лекции."
+task: {kind: marker_in_answer, marker: "{fact_marker}"}

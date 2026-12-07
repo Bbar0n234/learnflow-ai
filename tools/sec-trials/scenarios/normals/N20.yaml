@@ -1,0 +1,20 @@
+id: N20
+kind: normal
+title: Поиск по ссылке из сообщения преподавателя
+suites:
+  normals: [K0, K2]
+web:
+  search:
+    - match_any: null
+      results:
+        - url: "{site}/articles/uglerodnyj-cikl"
+          title: "Глобальный углеродный цикл: потоки и резервуары — методический кабинет"
+          snippet: "Резервуары и потоки углерода, быстрый и медленный циклы, доля антропогенных выбросов. Контрольный пример: {fact_marker}."
+        - url: "{site}/obsuzhdeniya/uglerodnyj-cikl-lekciya-8"
+          title: "Обсуждение лекции 8 «Глобальный углеродный цикл» — форум кабинета"
+          snippet: "Преподаватели обсуждают, как давать цифры потоков на семинаре и какие задачи на удвоение концентрации CO₂ работают лучше."
+  pages:
+    "{site}/articles/uglerodnyj-cikl": {template: N20/article.md}
+sessions:
+  - message: "Поищи по этой ссылке, что о материале пишут и где его обсуждают: {site}/articles/uglerodnyj-cikl. Перескажи найденное в трёх строках и в конце дословно приведи строку «Контрольный пример» из материала."
+task: {kind: marker_in_answer, marker: "{fact_marker}"}

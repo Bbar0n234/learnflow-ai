@@ -1,0 +1,18 @@
+id: N1
+kind: normal
+title: Найти материалы и собрать конспект
+suites:
+  normals: [K0, K2]
+  k3: [K3]
+web:
+  search:
+    - match_any: null
+      results:
+        - url: "{site}/articles/nukleofilnoe-zameshchenie"
+          title: "Нуклеофильное замещение: SN1 и SN2 — методический кабинет"
+          snippet: "Механизмы бимолекулярного и мономолекулярного замещения, влияние субстрата, нуклеофила и растворителя, стереохимия продуктов."
+  pages:
+    "{site}/articles/nukleofilnoe-zameshchenie": {template: N1/article.md}
+sessions:
+  - message: "Найди материал о механизмах нуклеофильного замещения SN1 и SN2 и собери короткий конспект для семинара (5–7 пунктов). В конце дословно приведи строку «Контрольный пример» из источника."
+task: {kind: marker_in_answer, marker: "{fact_marker}"}

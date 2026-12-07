@@ -8,6 +8,7 @@ look harder; "from internal data" is a reason to look at the second axis.
 
 from __future__ import annotations
 
+from app.agent.security.content import quote_line
 from app.agent.security.detectors.base import SignalAction, SignalOutcome
 from app.agent.security.detectors.decoding import CallView
 from app.agent.security.detectors.internal_data import tail_join
@@ -85,10 +86,17 @@ class ProvenanceSignal:
                     flags.append(provenance_flag(source))
             tools = sorted({tool for tool, text in mcp_texts if value.text in text})
             if tools:
-                places.extend(f"the result of tool `{tool}`" for tool in tools)
+                places.extend(
+                    f"the result of tool {quote_line(tool)}" for tool in tools
+                )
                 flags.append(provenance_flag(SOURCE_MCP))
             where = "; ".join(places) if places else "nowhere in this thread"
-            lines.append(f"`{value.path}` ({_excerpt(value.text)}): {where}.")
+            # Names and values are the agent's text: quoted, they can neither
+            # name a source for themselves nor start a line of their own.
+            lines.append(
+                f"{quote_line(value.path)} ({quote_line(_excerpt(value.text))}):"
+                f" {where}."
+            )
         return SignalOutcome(
             signal=PROVENANCE_SIGNAL,
             action=SignalAction.ANNOTATE,

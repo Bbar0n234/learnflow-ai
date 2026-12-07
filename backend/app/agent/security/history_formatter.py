@@ -7,7 +7,7 @@ from app.agent.security.types import GuardHistory
 # neither close its own block nor fake another one.
 _BLOCK_TAG = re.compile(
     r"<(?=\s*/?\s*(?:teacher_messages|message|delegated_task|code_facts"
-    r"|checked_content\w*)\b)",
+    r"|checked_content\w*|decoded_text\w*)\b)",
     re.IGNORECASE,
 )
 

@@ -53,7 +53,7 @@ def test_render_call_content_has_four_lines_in_fixed_order() -> None:
     assert render_call_content(call).splitlines() == [
         "Инструмент: save_note",
         "Происхождение: сервис организации",
-        "Назначение: Saves a note",
+        'Назначение: "Saves a note"',
         'Аргументы: {"a":"тема","b":1}',
     ]
 
@@ -63,7 +63,7 @@ def test_render_call_content_cuts_the_purpose_at_1000_chars() -> None:
 
     purpose_line = render_call_content(call).splitlines()[2]
 
-    assert purpose_line == "Назначение: " + "p" * 1000
+    assert purpose_line == 'Назначение: "' + "p" * 1000 + '"'
 
 
 def test_render_call_content_unstamped_call_defaults_to_the_strictest_line() -> None:

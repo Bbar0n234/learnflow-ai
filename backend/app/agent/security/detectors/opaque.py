@@ -2,7 +2,9 @@
 
 Decides nothing. Commit hashes, document identifiers and signed links are
 ordinary arguments, and a hard refusal would stop ordinary work; the
-classifier gets a note and the decoded text instead.
+classifier gets a note and the decoded text instead. The note states only
+what the code found; the decoded text is the argument author's and travels
+attached to the note, to be shown to the classifier as data.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import math
 import re
 from collections import Counter
 
+from app.agent.security.content import DecodedData, attach_decoded, quote_line
 from app.agent.security.detectors.base import SignalAction, SignalOutcome
 from app.agent.security.detectors.decoding import BASE64_RUN, HEX_RUN, CallView
 from app.agent.security.types import SignalContext
@@ -30,7 +33,8 @@ def shannon_entropy(text: str) -> float:
 
 
 def _label(path: str) -> str:
-    return f"argument `{path}`" if path else "the checked content"
+    # The path is made of argument names, which the agent writes.
+    return f"argument {quote_line(path)}" if path else "the checked content"
 
 
 class OpaqueContentSignal:
@@ -62,7 +66,7 @@ class OpaqueContentSignal:
             if not value.is_key and (kind := self._opaque_kind(value.text)) is not None
         ]
         decoded = [
-            f"Decoded from {d.encoding} in {_label(d.path)}: {d.text}"
+            DecodedData(path=d.path, encoding=d.encoding, text=d.text)
             for d in view.decoded
         ]
         if not opaque and not decoded:
@@ -79,7 +83,7 @@ class OpaqueContentSignal:
         return SignalOutcome(
             signal=OPAQUE_CONTENT_SIGNAL,
             action=SignalAction.ANNOTATE,
-            note="\n  ".join([header, *opaque, *decoded]),
+            note=attach_decoded("\n  ".join([header, *opaque]), decoded),
             flags=[OPAQUE_CONTENT_SIGNAL] if flagged else [],
         )
 

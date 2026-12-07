@@ -40,6 +40,7 @@ from app.agent.config import (
 )
 from app.agent.enforcement.call_check import Delegation
 from app.agent.enforcement.policy import SecurityRuntime
+from app.agent.enforcement.sources import thread_internal_data, tool_origins
 from app.agent.prompt_builder import (
     render_closed_data_section,
     render_trust_boundary_subagent_section,
@@ -282,6 +283,9 @@ class SubagentRunner:
         pool = dict(tool_pool or {})
         pool.pop(RUN_SUBAGENT_TOOL_NAME, None)
         self._tool_pool = pool
+        # Origins of the built-in tools: they tell which results of the main
+        # thread are internal data when it is handed over to a subagent.
+        self._pool_origins = tool_origins(pool)
 
         self._registry: dict[str, SubagentSpec] = {
             spec.name: spec for spec in self._subagents_config.registry
@@ -333,6 +337,7 @@ class SubagentRunner:
         stream_writer: StreamWriter | None = None,
         parent_call_id: str | None = None,
         teacher_messages: Sequence[str] = (),
+        thread_state: Any = None,
     ) -> str:
         """Run one subagent over ``task`` and ``documents``; return its final text.
 
@@ -340,6 +345,11 @@ class SubagentRunner:
         subagent's calls are checked against them, with the task (without the
         documents) as a hint and the documents' texts as a source of the call
         signals. Without them the calls are checked against no teacher's words.
+
+        ``thread_state`` — the main graph's state at the call: the internal
+        data the main thread has read is taken off it and becomes a source of
+        the subagent's internal-data signal. Neither the task nor the
+        subagent's answer is added to it.
         """
         spec = self._resolve_spec(agent_type)
         model_config = self._resolve_model_config(spec)
@@ -387,6 +397,13 @@ class SubagentRunner:
                 teacher_messages=tuple(teacher_messages),
                 task=task or None,
                 documents=tuple(doc.content for doc in documents or []),
+                internal_data=tuple(
+                    thread_internal_data(
+                        thread_state,
+                        policy=self._security.policy,
+                        origins=self._pool_origins,
+                    )
+                ),
             ),
             report_tool_result=report_tool_result,
             announce_call=announce_call,

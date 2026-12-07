@@ -88,7 +88,7 @@ def build_call_signals(
     if toggles.is_on(INVISIBLE_CHARS_SIGNAL):
         deny.append(DangerousCharsSignal())
     if toggles.is_on(DANGEROUS_URL_SIGNAL):
-        deny.append(DangerousUrlSignal())
+        deny.append(DangerousUrlSignal(url_read_tools))
     if toggles.is_on(INTERNAL_DATA_SIGNAL):
         deny.append(
             InternalDataSignal(

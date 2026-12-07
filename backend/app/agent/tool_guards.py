@@ -50,7 +50,11 @@ from app.agent.enforcement.call_check import (
     deny_batch,
     plan_calls,
 )
-from app.agent.enforcement.denials import denial_message, mark_passed
+from app.agent.enforcement.denials import (
+    denial_message,
+    ends_denial_run,
+    mark_passed,
+)
 from app.agent.enforcement.origin import read_origin
 from app.agent.enforcement.policy import SecurityRuntime
 from app.agent.enforcement.sources import tool_origins
@@ -286,8 +290,8 @@ async def _run_and_check(
 ) -> Any:
     """Run the tools node over one input and check+report each result it yields.
 
-    ``passed`` — the call went through the call check and passed: its result
-    is marked so that it ends a run of denials.
+    ``passed`` — the call went through the call check and its pass ends a
+    run of denials: its result is marked so.
     """
     result = await tool_node.ainvoke(node_input, config)
 
@@ -458,7 +462,7 @@ async def execute_tools_guarded(
     def on_decided(call: PlannedCall, result: GuardResult) -> None:
         if result.decision == Decision.PASS:
             tasks[call.index] = asyncio.create_task(
-                run(per_call_inputs[call.index], passed=True)
+                run(per_call_inputs[call.index], passed=ends_denial_run(result))
             )
             return
         denial = denial_message(call.tool_call, result, security.messages)

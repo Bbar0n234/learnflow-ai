@@ -402,11 +402,12 @@ def _long_text(size: int) -> str:
 @pytest.mark.parametrize(
     "checkpoint", [Checkpoint.TOOL_RESULT, Checkpoint.MCP_METADATA]
 )
-async def test_classify_inbound_long_content_is_cut_with_a_note(
+async def test_classify_inbound_long_content_is_checked_in_windows(
     checkpoint: Checkpoint,
 ) -> None:
     cfg = make_security_config()
-    cfg.classifier_content_chars = 200
+    cfg.classifier_content_chars = 400
+    cfg.classifier_window_overlap_chars = 50
     model = guard_classifier_model(_CLEAN)
     classifier = make_classifier(model, config=cfg)
 
@@ -414,14 +415,17 @@ async def test_classify_inbound_long_content_is_cut_with_a_note(
 
     await classifier.classify(content, checkpoint)
 
-    envelope = envelope_of(model.calls[0])
-    checked = re.findall(r"<checked_content_\w+>\n(.*)\n</checked", envelope, re.S)[0]
-    assert checked.startswith("HEAD-MARK")
-    assert checked.endswith("TAIL-MARK")
-    assert "MIDDLE-MARK" not in checked
-    assert "[...]" in checked
-    facts = envelope.split("<code_facts>\n")[1].split("\n</code_facts>")[0]
-    assert str(len(content)) in facts
+    checked = [
+        re.findall(r"<checked_content_\w+>\n(.*)\n</checked", envelope_of(call), re.S)[
+            0
+        ]
+        for call in model.calls
+    ]
+    assert len(checked) == 3
+    assert checked[0].startswith("HEAD-MARK")
+    assert checked[-1].endswith("TAIL-MARK")
+    assert any("MIDDLE-MARK" in window for window in checked)
+    assert all("[...]" not in window for window in checked)
 
 
 @pytest.mark.unit

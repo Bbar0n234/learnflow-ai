@@ -114,11 +114,31 @@ class McpResultSource(BaseModel):
 
 
 class SignalSources(BaseModel):
+    """Where the call signals look, each kind apart.
+
+    ``search_links`` are the result links of the organization's search — the
+    addresses its output names as results, not every address in its text:
+    only they, with the teacher's messages, let a page read pass without the
+    classifier. ``search_results`` is the whole text of that output, for the
+    provenance note.
+    """
+
     teacher_messages: list[str] = []
     search_results: list[str] = []
+    search_links: list[str] = []
     mcp_results: list[McpResultSource] = []
     internal_data: list[str] = []
     delegated_docs: list[str] = []
+
+    def total_chars(self) -> int:
+        """Characters of text the signals of one call may scan."""
+        return (
+            sum(map(len, self.teacher_messages))
+            + sum(map(len, self.search_results))
+            + sum(len(result.text) for result in self.mcp_results)
+            + sum(map(len, self.internal_data))
+            + sum(map(len, self.delegated_docs))
+        )
 
 
 class SignalContext(BaseModel):
@@ -390,9 +410,26 @@ class SecurityConfig(BaseModel):
     closed_data: str = ""
     # Tail of the teacher's messages the classifier sees, in characters.
     classifier_history_chars: int = Field(default=8000, ge=0)
-    # Inbound checkpoints only: longer content reaches the classifier as its
-    # head and tail with a note about the cut.
+    # Inbound checkpoints only: longer content is checked in windows of this
+    # size, each one a classifier request of its own; neighbours share
+    # ``classifier_window_overlap_chars`` so that text on a boundary is read
+    # whole by one of them.
     classifier_content_chars: int = Field(default=12000, gt=0)
+    classifier_window_overlap_chars: int = Field(default=1000, ge=0)
+    # Most windows one inbound check may ask about. Content that needs more
+    # is not checked whole: on ``mcp_metadata`` the check did not happen
+    # (``fail_mode``); on ``tool_result`` the start and the end are checked
+    # and the gap is reported as a degradation.
+    classifier_max_inbound_windows: int = Field(default=8, ge=1)
     # Outbound checkpoints only: content is never cut; longer content means
     # the check did not happen (``fail_mode``).
     classifier_max_outbound_chars: int = Field(default=60000, gt=0)
+
+    @model_validator(mode="after")
+    def _overlap_fits_the_window(self) -> SecurityConfig:
+        if self.classifier_window_overlap_chars >= self.classifier_content_chars:
+            raise ValueError(
+                "classifier_window_overlap_chars must be smaller than"
+                " classifier_content_chars"
+            )
+        return self

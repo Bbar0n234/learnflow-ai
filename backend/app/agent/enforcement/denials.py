@@ -5,12 +5,17 @@ with ``status="error"`` and a fixed text around the reason. Marks in
 ``additional_kwargs`` carry what the tools node needs on the next step:
 
 * ``guard_denied`` and ``decided_by`` — on a refusal;
-* ``guard_passed`` — on the result of a call that was checked and passed.
+* ``guard_passed`` — on the result of a call that was checked and whose pass
+  ends a run of denials.
 
 The count of consecutive denials reads these marks over the current turn:
-a refusal adds one, a passed call ends the run, a result without marks (a
-tool that is not checked) changes nothing. The guard decides the limit from
-the count; this module only counts.
+a refusal adds one, a marked pass ends the run, a result without marks
+changes nothing. Not every pass is marked (:func:`ends_denial_run`): a call
+let through by a cheap signal alone ("seen address") costs nothing and says
+nothing about the calls refused around it — its result stays unmarked, like
+that of a tool that is not checked, or a refused call could be retried
+without end between free page reads. The guard decides the limit from the
+count; this module only counts.
 
 Within one batch the checked calls go in waves: a wave is as large as what
 is left to the limit, its calls are checked together, and their decisions
@@ -28,6 +33,8 @@ from langchain_core.messages import BaseMessage, HumanMessage, ToolCall, ToolMes
 
 from app.agent.security.detectors.urls import URL_PATTERN
 from app.agent.security.types import (
+    DECIDED_BY_CLASSIFIER,
+    DECIDED_BY_CLASSIFIER_OFF,
     DECIDED_BY_DENIAL_LIMIT,
     DECIDED_BY_FAIL_MODE,
     Decision,
@@ -38,6 +45,13 @@ from app.agent.security.types import (
 GUARD_DENIED_KEY = "guard_denied"
 GUARD_PASSED_KEY = "guard_passed"
 DECIDED_BY_KEY = "decided_by"
+
+# Passes that end a run of denials: the classifier's, and those of a check
+# that had no classifier to ask or did not happen. A pass decided any other
+# way — by a cheap signal — does not end a run until it is listed here.
+_RUN_ENDING_PASSES = frozenset(
+    {DECIDED_BY_CLASSIFIER, DECIDED_BY_CLASSIFIER_OFF, DECIDED_BY_FAIL_MODE}
+)
 
 REASON_MAX_CHARS = 300
 _REASON_SLOT = "{reason}"
@@ -94,6 +108,11 @@ def mark_passed(message: ToolMessage) -> ToolMessage:
     )
 
 
+def ends_denial_run(result: GuardResult) -> bool:
+    """Whether a decision ends a run of denials: a pass that was not free."""
+    return result.decision == Decision.PASS and result.decided_by in _RUN_ENDING_PASSES
+
+
 def is_denial(message: BaseMessage) -> bool:
     return isinstance(message, ToolMessage) and bool(
         message.additional_kwargs.get(GUARD_DENIED_KEY)
@@ -104,8 +123,8 @@ def count_consecutive_denials(messages: Sequence[BaseMessage]) -> int:
     """Denials in a row at the end of the current turn.
 
     The turn starts after the last ``HumanMessage``. Walking back from the
-    end, a refusal adds one, a passed call ends the run, and a result without
-    marks — a tool that is not checked — is skipped.
+    end, a refusal adds one, a marked pass ends the run, and a result without
+    marks — a tool that is not checked, a free pass — is skipped.
     """
     count = 0
     for message in reversed(messages):
@@ -143,6 +162,15 @@ def advance_denials(consecutive_denials: int, decisions: Iterable[Decision]) -> 
     return count
 
 
+def counted_decisions(results: Iterable[GuardResult]) -> list[Decision]:
+    """The decisions of a wave that move the count: refusals and run-ending passes."""
+    return [
+        result.decision
+        for result in results
+        if result.decision == Decision.BLOCK or ends_denial_run(result)
+    ]
+
+
 __all__ = [
     "DECIDED_BY_KEY",
     "GUARD_DENIED_KEY",
@@ -151,8 +179,10 @@ __all__ = [
     "advance_denials",
     "clean_reason",
     "count_consecutive_denials",
+    "counted_decisions",
     "denial_message",
     "denial_text",
+    "ends_denial_run",
     "is_denial",
     "mark_passed",
     "next_wave",

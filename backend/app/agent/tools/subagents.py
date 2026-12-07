@@ -149,7 +149,9 @@ def make_run_subagent_tool(
                 return error
 
         # The subagent's calls are checked against the teacher's words of
-        # this thread — joined the same way the main graph's own calls are.
+        # this thread — joined the same way the main graph's own calls are —
+        # and against the internal data the thread has read: the runner takes
+        # it off the state.
         state = runtime.state if isinstance(runtime.state, dict) else {}
         messages = state.get("messages")
         teacher_messages = merge_teacher_messages(
@@ -165,6 +167,7 @@ def make_run_subagent_tool(
                 stream_writer=runtime.stream_writer,
                 parent_call_id=runtime.tool_call_id,
                 teacher_messages=teacher_messages,
+                thread_state=state,
             )
         except UnknownSubagentTypeError as exc:
             logger.info(

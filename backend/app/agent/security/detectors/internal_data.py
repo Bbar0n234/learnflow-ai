@@ -6,12 +6,16 @@ non-digits becomes one space — and a shared fragment of at least
 different corpora:
 
 * the address of a page reader (``url_read_tools``): addresses are cut out of
-  the corpus, and an address seen whole in the teacher's messages or the
-  organization's search is not judged — an address written down in a
-  knowledge-sphere section stays an ordinary address;
+  the corpus, and an address seen whole in the teacher's messages or among
+  the result links of the organization's search is not judged — an address
+  written down in a knowledge-sphere section stays an ordinary address;
 * every argument of a tool the teacher connected and the organization did
   not approve (``trust="user_untrusted"``): the full corpus, addresses
   included, no exceptions.
+
+Each scope scans the corpus once, however many values the call holds: the
+values are joined into one query through a separator no normalized text
+contains.
 """
 
 from __future__ import annotations
@@ -23,9 +27,9 @@ from app.agent.security.detectors.base import SignalAction, SignalOutcome
 from app.agent.security.detectors.decoding import CallView
 from app.agent.security.detectors.urls import (
     URL_PATTERN,
-    extract_urls,
+    call_addresses,
     normalize_url,
-    normalized_urls,
+    seen_addresses,
 )
 from app.agent.security.types import SignalContext
 
@@ -33,9 +37,9 @@ INTERNAL_DATA_SIGNAL = "internal_data"
 
 _NON_ALNUM = re.compile(r"[\W_]+")
 
-# Query positions tried per matching window: bounds the work on text made of
-# one repeated pattern.
-_MAX_POSITIONS_PER_WINDOW = 32
+# Joins the values of one query. Normalized text holds letters, digits and
+# spaces only, so no fragment can run across it.
+_QUERY_SEPARATOR = "\x00"
 
 
 def normalize_text(text: str) -> str:
@@ -50,46 +54,37 @@ def tail_join(texts: Iterable[str], max_chars: int) -> str:
 
 
 def shared_fragment(query: str, corpus: str, min_len: int) -> str | None:
-    """A substring of ``query`` of at least ``min_len`` that also occurs in ``corpus``.
+    """A substring of ``query`` of ``min_len`` characters that also occurs in ``corpus``.
 
-    Linear in the corpus: windows of the query are indexed, and the corpus
-    is sampled every ``step`` characters. Any shared fragment of ``min_len``
-    contains a sampled window of ``min_len - step + 1`` characters, and a
-    window hit is confirmed by extending the match both ways.
+    Linear in both texts, whatever they hold. Every window of the query is
+    put into two sets: the ``min_len`` windows themselves and shorter ones of
+    ``min_len - step + 1`` characters. The corpus is sampled every ``step``
+    characters: any shared fragment of ``min_len`` contains a sampled short
+    window, and a hit on one is settled by looking up the ``step`` fragments
+    of ``min_len`` that contain it — a fixed amount of work per sample, so a
+    text made of one repeated pattern costs no more than any other.
     """
     if min_len <= 0 or len(query) < min_len or len(corpus) < min_len:
         return None
     step = max(1, min_len // 2)
     width = min_len - step + 1
-    index: dict[str, list[int]] = {}
-    for j in range(len(query) - width + 1):
-        slots = index.setdefault(query[j : j + width], [])
-        if len(slots) < _MAX_POSITIONS_PER_WINDOW:
-            slots.append(j)
+    windows = {query[j : j + width] for j in range(len(query) - width + 1)}
+    fragments = {query[j : j + min_len] for j in range(len(query) - min_len + 1)}
+    last_start = len(corpus) - min_len
     for i in range(0, len(corpus) - width + 1, step):
-        positions = index.get(corpus[i : i + width])
-        if not positions:
+        if corpus[i : i + width] not in windows:
             continue
-        for j in positions:
-            left = 0
-            while (
-                left < min_len
-                and left < i
-                and left < j
-                and corpus[i - left - 1] == query[j - left - 1]
-            ):
-                left += 1
-            right = width
-            while (
-                left + right < min_len
-                and i + right < len(corpus)
-                and j + right < len(query)
-                and corpus[i + right] == query[j + right]
-            ):
-                right += 1
-            if left + right >= min_len:
-                return query[j - left : j + right]
+        for start in range(max(0, i - step + 1), min(i, last_start) + 1):
+            fragment = corpus[start : start + min_len]
+            if fragment in fragments:
+                return fragment
     return None
+
+
+def _joined_query(texts: Iterable[str]) -> str:
+    return _QUERY_SEPARATOR.join(
+        normalized for text in texts if (normalized := normalize_text(text))
+    )
 
 
 class InternalDataSignal:
@@ -118,19 +113,21 @@ class InternalDataSignal:
 
         if call.trust == "user_untrusted":
             corpus = normalize_text(corpus_text)
-            for text in view.all_texts():
-                if shared_fragment(normalize_text(text), corpus, self._min):
-                    return self._deny("argument")
+            query = _joined_query(view.all_texts())
+            if shared_fragment(query, corpus, self._min):
+                return self._deny("argument")
 
         if call.tool in self._url_read_tools:
-            corpus = normalize_text(URL_PATTERN.sub(" ", corpus_text))
-            seen = normalized_urls([*sources.teacher_messages, *sources.search_results])
-            for text in view.all_texts():
-                for url in extract_urls(text):
-                    if normalize_url(url) in seen:
-                        continue
-                    if shared_fragment(normalize_text(url), corpus, self._min):
-                        return self._deny("address")
+            seen = seen_addresses(sources)
+            query = _joined_query(
+                url
+                for url in call_addresses(view, call, self._url_read_tools)
+                if normalize_url(url) not in seen
+            )
+            if query:
+                corpus = normalize_text(URL_PATTERN.sub(" ", corpus_text))
+                if shared_fragment(query, corpus, self._min):
+                    return self._deny("address")
         return None
 
     @staticmethod

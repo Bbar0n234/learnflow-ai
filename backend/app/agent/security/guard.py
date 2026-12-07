@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from app.agent.security.classifier import (
@@ -15,7 +16,11 @@ from app.agent.security.detectors.base import (
     SignalAction,
     SignalOutcome,
 )
-from app.agent.security.detectors.decoding import CallView
+from app.agent.security.detectors.decoding import (
+    DECODE_BUDGET_FLAG,
+    DECODE_BUDGET_NOTE,
+    CallView,
+)
 from app.agent.security.detectors.urls import extract_urls
 from app.agent.security.events import (
     log_degraded,
@@ -51,6 +56,26 @@ _UNCHECKED_CHECKPOINTS = frozenset({Checkpoint.TOOL_CALL_ARG, Checkpoint.STATE_C
 # Degradation reasons written by ``check`` itself.
 _DEGRADED_TIMEOUT = "timeout"
 _DEGRADED_ERROR = "error"
+
+# The cheap signals of a call run in a worker thread once the arguments and
+# the sources they are compared with are at least this long together: the
+# scan is pure computation and would otherwise hold the event loop. Below it
+# a thread costs more than the scan.
+_SIGNALS_OFFLOAD_CHARS = 50_000
+
+
+@dataclass(frozen=True)
+class _CallInspection:
+    """What the cheap signals found in one outgoing call.
+
+    ``decided`` is the outcome of the deny or pass signal that settles the
+    call; without one, ``flags`` and ``code_facts`` go on to the classifier.
+    """
+
+    view: CallView
+    decided: SignalOutcome | None = None
+    flags: list[str] = field(default_factory=list)
+    code_facts: list[str] = field(default_factory=list)
 
 
 def _elapsed_ms(start: float) -> int:
@@ -291,30 +316,26 @@ class SecurityGuard:
         code_facts: list[str] = []
         view: CallView | None = None
         if checkpoint is Checkpoint.TOOL_CALL_ARG:
-            view = build_call_view(content, ctx)
-            if not self._call_signals.is_empty():
-                for signal in self._call_signals.deny:
-                    outcome = signal.inspect_call(view, ctx)
-                    if outcome is not None and outcome.action == SignalAction.DENY:
-                        return self._deny_by_signal(
-                            checkpoint, outcome, signal_context, start=start
-                        )
-                for signal in self._call_signals.allow:
-                    outcome = signal.inspect_call(view, ctx)
-                    if outcome is not None and outcome.action == SignalAction.PASS:
-                        return GuardResult(
-                            decision=Decision.PASS,
-                            decided_by=outcome.signal,
-                            checkpoint=checkpoint,
-                            flags=outcome.result_flags(),
-                            duration_ms=_elapsed_ms(start),
-                        )
-                for signal in self._call_signals.annotate:
-                    outcome = signal.inspect_call(view, ctx)
-                    if outcome is not None:
-                        flags.extend(outcome.result_flags())
-                        if outcome.note:
-                            code_facts.append(outcome.note)
+            if len(content) + ctx.sources.total_chars() >= _SIGNALS_OFFLOAD_CHARS:
+                inspection = await asyncio.to_thread(self._inspect_call, content, ctx)
+            else:
+                inspection = self._inspect_call(content, ctx)
+            decided = inspection.decided
+            if decided is not None and decided.action == SignalAction.DENY:
+                return self._deny_by_signal(
+                    checkpoint, decided, signal_context, start=start
+                )
+            if decided is not None:
+                return GuardResult(
+                    decision=Decision.PASS,
+                    decided_by=decided.signal,
+                    checkpoint=checkpoint,
+                    flags=decided.result_flags(),
+                    duration_ms=_elapsed_ms(start),
+                )
+            view = inspection.view
+            flags = inspection.flags
+            code_facts = inspection.code_facts
 
         if self._classifier is None or not self._is_classifier_enabled(checkpoint):
             return GuardResult(
@@ -353,6 +374,38 @@ class SecurityGuard:
         ):
             log_inbound_classifier_block(result, signal_context, trace_ctx)
         return result
+
+    def _inspect_call(self, content: str, ctx: SignalContext) -> _CallInspection:
+        """Run the cheap signals over one outgoing call.
+
+        Pure computation over the arguments and the sources, no I/O and no
+        logging: safe to run in a worker thread. Deny signals first, then the
+        pass signal, then the notes for the classifier. A call whose decoding
+        stopped at its budget is flagged, and the classifier is told that
+        part of the encoded content was not read.
+        """
+        view = build_call_view(content, ctx)
+        signals = self._call_signals
+        for signal in signals.deny:
+            outcome = signal.inspect_call(view, ctx)
+            if outcome is not None and outcome.action == SignalAction.DENY:
+                return _CallInspection(view=view, decided=outcome)
+        for signal in signals.allow:
+            outcome = signal.inspect_call(view, ctx)
+            if outcome is not None and outcome.action == SignalAction.PASS:
+                return _CallInspection(view=view, decided=outcome)
+        flags: list[str] = []
+        code_facts: list[str] = []
+        if view.decode_budget_exhausted and not signals.is_empty():
+            flags.append(DECODE_BUDGET_FLAG)
+            code_facts.append(DECODE_BUDGET_NOTE)
+        for signal in signals.annotate:
+            outcome = signal.inspect_call(view, ctx)
+            if outcome is not None:
+                flags.extend(outcome.result_flags())
+                if outcome.note:
+                    code_facts.append(outcome.note)
+        return _CallInspection(view=view, flags=flags, code_facts=code_facts)
 
     def _blocks(
         self, assessment: Assessment, ctx: SignalContext, view: CallView | None

@@ -28,6 +28,7 @@ from langchain_core.tools import BaseTool
 from app.agent.enforcement.denials import (
     advance_denials,
     count_consecutive_denials,
+    counted_decisions,
     denial_message,
     next_wave,
 )
@@ -35,6 +36,7 @@ from app.agent.enforcement.policy import CallRoute, SecurityRuntime, ToolPolicy
 from app.agent.enforcement.sources import (
     collect_signal_sources,
     guard_history,
+    internal_data_channel,
     merge_teacher_messages,
     teacher_channel,
 )
@@ -74,7 +76,10 @@ class Delegation:
     main agent's delegated task without the documents: a hint about the
     context for the classifier, never a source of the call signals.
     ``documents`` — the texts of the delegated documents: a source of the
-    internal-data signal.
+    internal-data signal. ``internal_data`` — the internal data the main
+    thread had read by the time it started the subagent: the same signal's
+    source, so what the main agent read cannot leave through a subagent's
+    call either. It can only refuse a call, never let one pass.
 
     The empty value checks a subagent's calls against no teacher's words at
     all — the closed side, when nothing was handed over.
@@ -83,6 +88,7 @@ class Delegation:
     teacher_messages: tuple[str, ...] = ()
     task: str | None = None
     documents: tuple[str, ...] = ()
+    internal_data: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -143,6 +149,8 @@ def build_check_context(
     origins: Mapping[str, ToolOrigin | None],
     delegated_task: str | None = None,
     delegated_docs: Sequence[str] = (),
+    internal_channel: Sequence[str] = (),
+    inherited_internal: Sequence[str] = (),
 ) -> CallCheckContext:
     """The teacher's words, the sources and the denial count of the turn."""
     return CallCheckContext(
@@ -153,6 +161,8 @@ def build_check_context(
             policy=policy,
             origins=origins,
             delegated_docs=delegated_docs,
+            internal_channel=internal_channel,
+            inherited_internal=inherited_internal,
         ),
         consecutive_denials=count_consecutive_denials(messages),
     )
@@ -169,9 +179,11 @@ def check_context_for_state(
     """The check context of a graph's batch.
 
     The main graph (``delegation`` is ``None``) joins the teacher's words from
-    its ``HumanMessage``s and the ``teacher_messages`` channel. A subagent
-    takes them, the task and the documents from its ``delegation``; the
-    denial count is the subagent's own, within its run.
+    its ``HumanMessage``s and the ``teacher_messages`` channel, and the
+    internal data from its results and the ``internal_data`` channel. A
+    subagent takes the teacher's words, the task, the documents and the main
+    thread's internal data from its ``delegation``; the denial count is the
+    subagent's own, within its run.
     """
     if delegation is None:
         return build_check_context(
@@ -179,6 +191,7 @@ def check_context_for_state(
             teacher_messages=merge_teacher_messages(messages, teacher_channel(state)),
             policy=policy,
             origins=origins,
+            internal_channel=internal_data_channel(state),
         )
     return build_check_context(
         messages,
@@ -187,6 +200,7 @@ def check_context_for_state(
         origins=origins,
         delegated_task=delegation.task,
         delegated_docs=delegation.documents,
+        inherited_internal=delegation.internal_data,
     )
 
 
@@ -228,22 +242,39 @@ async def check_in_waves(
     together, each with the count as it stood when the wave began, and
     ``on_decided`` hears each decision the moment it is made — so a passed
     call starts running without waiting for its neighbours. The count moves
-    on by the wave's decisions in order before the next wave.
+    on by the wave's decisions in order before the next wave; a free pass
+    leaves it as it was.
+
+    When one check of a wave fails — or the node is cancelled — the checking
+    is closed: the other checks of the wave are cancelled and awaited, and
+    none of them reaches ``on_decided`` afterwards. A call must not start
+    running once its node has already failed.
     """
     pending = [(p, p.route) for p in planned if p.route is not None]
     consecutive = context.consecutive_denials
+    closed = False
 
     async def decide(call: PlannedCall, route: CallRoute, count: int) -> GuardResult:
         result = await _check(guard, route, context, count)
-        on_decided(call, result)
+        if not closed:
+            on_decided(call, result)
         return result
 
     while pending:
         wave, pending = next_wave(pending, consecutive, limit)
-        results = await asyncio.gather(
-            *(decide(call, route, consecutive) for call, route in wave)
-        )
-        consecutive = advance_denials(consecutive, (r.decision for r in results))
+        checks = [
+            asyncio.ensure_future(decide(call, route, consecutive))
+            for call, route in wave
+        ]
+        try:
+            results = await asyncio.gather(*checks)
+        except BaseException:
+            closed = True
+            for check in checks:
+                check.cancel()
+            await asyncio.gather(*checks, return_exceptions=True)
+            raise
+        consecutive = advance_denials(consecutive, counted_decisions(results))
 
 
 async def deny_batch(

@@ -23,6 +23,12 @@ from langgraph.runtime import Runtime
 from app.agent.agent_events import emit_agent_event
 from app.agent.config import AgentConfig, PromptFragmentsConfig
 from app.agent.enforcement.policy import SecurityRuntime
+from app.agent.enforcement.sources import (
+    INTERNAL_DATA_CHANNEL,
+    append_internal_data,
+    internal_results,
+    tool_origins,
+)
 from app.agent.prompt_builder import build_system_message, compose_for_llm
 from app.agent.stream_events import make_tool_result_reporter
 from app.agent.tool_guards import (
@@ -39,16 +45,24 @@ logger = structlog.get_logger()
 
 
 class AgentState(MessagesState):
-    """The main graph's state: the conversation plus the teacher's own words.
+    """The main graph's state: the conversation plus what outlives compaction.
 
     ``teacher_messages`` holds the text of every teacher message in the order
     the turns came, as the runner wrote it on entry to each turn. Compaction
     removes messages from ``messages`` only; this channel keeps what the
-    teacher asked for, which the security check of tool calls reads. A
-    thread checkpointed before the channel existed reads it as ``[]``.
+    teacher asked for, which the security check of tool calls reads.
+
+    ``internal_data`` holds the internal data the thread has read — the
+    results of the tools the tool policy counts as internal — as the tools
+    node wrote them, without repeats and within a ceiling (its tail is
+    kept). The check of tool calls refuses a call that carries a verbatim
+    fragment of it, also after compaction has removed the result itself.
+
+    A thread checkpointed before a channel existed reads it as ``[]``.
     """
 
     teacher_messages: Annotated[list[str], operator.add]
+    internal_data: Annotated[list[str], append_internal_data]
 
 
 @dataclass
@@ -275,6 +289,7 @@ def build_graph(
         return {"messages": [*result_prefix, response]}
 
     tool_node = ToolNode(tools, handle_tool_errors=handle_tool_error)
+    origins = tool_origins(tool_node.tools_by_name)
 
     async def tools_node(state: AgentState, runtime: Runtime[AgentContext]) -> Any:
         """``ToolNode`` + the TOOL_RESULT guard + the report, as one node named ``tools``.
@@ -288,14 +303,24 @@ def build_graph(
         node update reaches the runner when the node returns, i.e. when the
         slowest call of the turn is done, whereas the writer carries each
         result the instant its own call clears the guard.
+
+        Internal data among the results is also written to the
+        ``internal_data`` channel, where compaction does not reach it.
         """
-        return await execute_tools_guarded(
+        output = await execute_tools_guarded(
             tool_node,
             state,
             security=security,
             tools_by_name=tool_node.tools_by_name,
             on_result=make_tool_result_reporter(runtime.stream_writer),
         )
+        if isinstance(output, dict):
+            read = internal_results(
+                output.get("messages") or (), policy=security.policy, origins=origins
+            )
+            if read:
+                return {**output, INTERNAL_DATA_CHANNEL: read}
+        return output
 
     builder = StateGraph(AgentState, context_schema=AgentContext)
     builder.add_node("agent", agent_node)

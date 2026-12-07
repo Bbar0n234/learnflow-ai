@@ -47,6 +47,13 @@ def content_text(content: ToolContent) -> str:
     return "\n".join(_block_text(block) for block in content if _is_text_block(block))
 
 
+def text_blocks(content: ToolContent) -> list[str]:
+    """The text blocks of the content, each apart; a string is one block."""
+    if isinstance(content, str):
+        return [content]
+    return [_block_text(block) for block in content if _is_text_block(block)]
+
+
 def message_text(message: BaseMessage) -> str:
     return content_text(message.content)
 
@@ -93,4 +100,5 @@ __all__ = [
     "frame_text_blocks",
     "map_text_blocks",
     "message_text",
+    "text_blocks",
 ]

@@ -5,7 +5,9 @@ events. User, thread and project come from contextvars.
 
 * ``tool_call_arg`` — every decision: ``agent.egress.allowed`` /
   ``agent.egress.denied``, with the call's target cut to 200 characters and
-  the hash, length and domain of the full target.
+  the hash, length and domain of the full target. A call refused for the
+  credentials in it gets a mask in place of the target: the event says what
+  was found, never the value.
 * ``state_change`` — every decision: ``agent.state_change.allowed`` /
   ``agent.state_change.denied``.
 * ``tool_result`` / ``mcp_metadata`` — a pass writes nothing; a classifier
@@ -18,6 +20,7 @@ events. User, thread and project come from contextvars.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 from collections.abc import Collection
 from typing import Any
 
@@ -34,6 +37,7 @@ from siem_contracts import (
 
 from app.agent.security.content import canonical_args
 from app.agent.security.detectors.base import SignalOutcome
+from app.agent.security.detectors.credentials import CREDENTIALS_SIGNAL
 from app.agent.security.detectors.urls import is_url_value, url_host
 from app.agent.security.types import (
     DECIDED_BY_CLASSIFIER,
@@ -41,6 +45,7 @@ from app.agent.security.types import (
     Decision,
     GuardResult,
     SignalContext,
+    deny_signal,
 )
 
 logger = structlog.get_logger()
@@ -50,6 +55,10 @@ TARGET_MAX_CHARS = 200
 TARGET_KIND_URL = "url"
 TARGET_KIND_QUERY = "query"
 TARGET_KIND_ARGS = "args"
+
+# Written in place of a target that holds credentials.
+TARGET_MASK_CREDENTIALS = "[masked: credentials]"
+_DENIED_FOR_CREDENTIALS = deny_signal(CREDENTIALS_SIGNAL)
 
 # Argument names a search tool's query goes under, in order of preference.
 _QUERY_ARGUMENTS = ("query", "q")
@@ -91,6 +100,23 @@ def state_change_target(call: CheckedCall) -> str:
     return canonical_args(args)
 
 
+def _public_host(host: str) -> str:
+    """The last two labels of ``host``; ``*.`` stands for the labels dropped.
+
+    For the event of a call refused for credentials: a secret smuggled into
+    an address rides in the labels under the receiver's own domain, so those
+    are not written; the domain the call was going to still is.
+    """
+    labels = host.split(".")
+    if len(labels) <= 2:
+        return host
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return "*." + ".".join(labels[-2:])
+    return host
+
+
 def _call_of(signal_context: SignalContext | None) -> CheckedCall:
     if signal_context is not None and signal_context.call is not None:
         return signal_context.call
@@ -121,6 +147,12 @@ def log_egress_decision(
     server_host = origin.host if origin else ""
     target_kind, target = egress_target(call, search_tools)
     target_domain = url_host(target) if target_kind == TARGET_KIND_URL else server_host
+    shown_target = target[:TARGET_MAX_CHARS]
+    if result.decided_by == _DENIED_FOR_CREDENTIALS:
+        # The credentials may sit in the target itself.
+        shown_target = TARGET_MASK_CREDENTIALS
+        if target_kind == TARGET_KIND_URL:
+            target_domain = _public_host(target_domain)
     denied = result.decision == Decision.BLOCK
     event_type = AGENT_EGRESS_DENIED if denied else AGENT_EGRESS_ALLOWED
     log = logger.warning if denied else logger.info
@@ -142,7 +174,7 @@ def log_egress_decision(
             "trust": call.trust,
             "server": origin.server if origin else "",
             "server_host": server_host,
-            "target": target[:TARGET_MAX_CHARS],
+            "target": shown_target,
             "target_kind": target_kind,
             "target_domain": target_domain,
             "target_length": len(target),
@@ -289,6 +321,7 @@ __all__ = [
     "TARGET_KIND_ARGS",
     "TARGET_KIND_QUERY",
     "TARGET_KIND_URL",
+    "TARGET_MASK_CREDENTIALS",
     "TARGET_MAX_CHARS",
     "egress_target",
     "log_degraded",

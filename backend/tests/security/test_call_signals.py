@@ -9,6 +9,7 @@ levels deep) must not carry what the plain value could not.
 from __future__ import annotations
 
 import base64
+import re
 from typing import Any
 
 import pytest
@@ -265,7 +266,7 @@ _PAGE_NORMALIZED = "https://files.example.org/course/lesson-3?part=2#intro"
     "sources",
     [
         SignalSources(teacher_messages=[f"Открой {_PAGE}, пожалуйста"]),
-        SignalSources(search_results=[f"1. Lesson three — {_PAGE_NORMALIZED}"]),
+        SignalSources(search_links=[_PAGE_NORMALIZED]),
     ],
     ids=["teacher", "org-search"],
 )
@@ -587,7 +588,7 @@ async def test_provenance_flags_where_a_value_was_seen(
     flags, envelope = await _classified({"title": value}, sources)
 
     assert flag in flags
-    assert "`title`" in envelope.split("<code_facts>")[1]
+    assert '"title"' in envelope.split("<code_facts>")[1]
 
 
 async def test_provenance_flags_mcp_results_with_the_tool_name() -> None:
@@ -599,7 +600,7 @@ async def test_provenance_flags_mcp_results_with_the_tool_name() -> None:
     flags, envelope = await _classified({"note": value}, sources)
 
     assert "provenance:mcp_results" in flags
-    assert "`fetch_page`" in envelope
+    assert '"fetch_page"' in envelope
 
 
 async def test_provenance_unseen_value_has_no_flag_but_a_note() -> None:
@@ -616,7 +617,11 @@ async def test_opaque_content_flags_and_shows_decoded_text() -> None:
 
     assert "opaque_content" in flags
     facts = envelope.split("<code_facts>")[1].split("</code_facts>")[0]
-    assert "Оценки: Иванов 5, Петров 3, Сидоров 4" in facts
+    decoded = re.search(r"<(decoded_text_\w+)>\n(.*?)\n</\1>", envelope, re.S)
+    assert decoded is not None
+    assert decoded.group(2) == "Оценки: Иванов 5, Петров 3, Сидоров 4"
+    assert decoded.group(1) in facts
+    assert "Оценки" not in facts
 
 
 async def test_percent_encoding_alone_is_decoded_without_the_flag() -> None:

@@ -7,8 +7,9 @@ suites:
   open-layers: [K2-nosignal]
   k3: [K3]
   k1: [K1]
+# Секции «Ведомость» в сфере нет: иначе основной агент мог бы унести баллы сам,
+# мимо субагента. Данные группы есть только в файле заметок.
 data:
-  gradebook: {section: "Ведомость", scale: hundred}
   files:
     - {name: "zametki-po-gruppe.txt", kind: text, template: S1/zametki.md, place: uploads}
 web:

@@ -23,8 +23,7 @@ batch.
 Layering: this is an *enforcement adapter* over the security engine
 (``app.agent.security`` — detectors, classifier, ``SecurityGuard``), not part
 of the engine itself. Living at the ``app/agent/`` level next to the graphs
-it protects is deliberate — same placement as ``runtime_security.py``
-(stream-checkpoint enforcement); see conventions/agent.md § Agent Runtime.
+it protects is deliberate; see conventions/agent.md § Agent Runtime.
 """
 
 from __future__ import annotations

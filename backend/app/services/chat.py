@@ -19,37 +19,6 @@ from app.storage.trace_store import TraceStore
 
 logger = structlog.get_logger()
 
-# Events the runner can only produce *after* the pre-graph USER_INPUT check
-# cleared the input — every one of them originates in the graph run itself or
-# in a later stage of ``_run_turn`` (agent/runner.py), all downstream of
-# ``check_user_input``. Only these may start auto-title generation below.
-#
-# The predicate is positive on purpose. Listing the events that prove nothing
-# instead — the run prologue — is a denylist over a set nobody controls: it
-# already leaked once, because besides ``stream_started`` (unconditionally
-# first) and ``heartbeat`` (fills the silence while the guard works), the pacer
-# can emit ``cancelled`` from any point of the run, including before the
-# verdict exists (agent/heartbeat.py). Missing an entry here costs a chat its
-# generated name; missing one there would hand blocked input to the title LLM.
-# ``test_chat_service.py`` pins this set against the runner's full vocabulary
-# so a new event type cannot be silently forgotten in either direction.
-_TITLE_GUARD_CLEARED_TYPES = frozenset(
-    {
-        "text_chunk",
-        "reasoning_chunk",
-        "tool_call_started",
-        "tool_call_args",
-        "tool_call_cancelled",
-        "tool_result",
-        "artifact_created",
-        "artifact_updated",
-        "agent_event",
-        "final_output_review_started",
-        "final_output_review_complete",
-        "error",
-    }
-)
-
 
 @dataclass
 class ChatDetail:
@@ -268,20 +237,19 @@ class ChatService:
         # Auto-title (design-brief § Доставка title): trigger is "title still
         # the placeholder". Binding the generator to a local (None when this
         # run must not generate) is what makes the trigger and the call site
-        # one and the same condition. The generation task is started on the
-        # first agent event that proves the security guard cleared the input —
-        # that is, the first event in ``_TITLE_GUARD_CLEARED_TYPES``; blocked
-        # input never reaches the title LLM, and neither does input whose
-        # verdict never arrived (a run cancelled while the guard is still
-        # working ends without generating a name). ``title_task`` is polled
-        # between agent events below; a ready, non-empty result is forwarded as
-        # a title_updated event exactly once per run, then the handle is
+        # one and the same condition. The generation task starts right away,
+        # before the first runner event. ``title_task`` is polled between agent
+        # events below; a ready, non-empty result is forwarded as a
+        # title_updated event exactly once per run, then the handle is
         # dropped — never after a terminal event (see the poll site).
         title_generator = (
             self._title_generator if thread_view.title == DEFAULT_CHAT_TITLE else None
         )
-        title_requested = False
-        title_task: asyncio.Task[str | None] | None = None
+        title_task: asyncio.Task[str | None] | None = (
+            title_generator.generate_title(thread_id, content)
+            if title_generator is not None
+            else None
+        )
 
         async for event in self._agent_runner.stream(
             thread_id=thread_id,
@@ -294,20 +262,12 @@ class ChatService:
             if event.type == "trace_id":
                 trace_id = event.data.get("trace_id", "")
                 continue
-            if event.type in ("error", "security_block", "cancelled"):
+            if event.type in ("error", "cancelled"):
                 stream_ended_without_done = True
-
-            if (
-                title_generator is not None
-                and not title_requested
-                and event.type in _TITLE_GUARD_CLEARED_TYPES
-            ):
-                title_requested = True
-                title_task = title_generator.generate_title(thread_id, content)
 
             yield event
 
-            # ``error``/``security_block``/``cancelled`` are terminal: the
+            # ``error``/``cancelled`` are terminal: the
             # stream closes on them and nothing may follow (streaming.md
             # § Protocol Overview), so a title that finished in the window
             # before a terminal event is dropped from the stream — the task
@@ -328,7 +288,7 @@ class ChatService:
                 if title:
                     yield StreamEvent(type="title_updated", data={"title": title})
 
-        # error/security_block/cancelled and done are mutually exclusive
+        # error/cancelled and done are mutually exclusive
         # terminal events (SSE contract). If the runner already emitted one of
         # them — skip post-hoc and don't emit done.
         if stream_ended_without_done:

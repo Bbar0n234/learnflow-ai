@@ -20,9 +20,7 @@ class FragmentDetector:
     layer = DetectionLayer.FRAGMENT
     applies_to = frozenset(
         {
-            Checkpoint.USER_INPUT,
             Checkpoint.TOOL_RESULT,
-            Checkpoint.FINAL_OUTPUT,
             Checkpoint.TOOL_CALL_ARG,
         }
     )

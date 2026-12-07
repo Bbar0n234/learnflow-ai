@@ -32,7 +32,6 @@ from app.agent.config import (
 )
 from app.agent.graph import build_graph, compile_graph
 from app.agent.runner import LangGraphAgentRunner
-from app.agent.runtime_security import RuntimeSecurityEnforcer
 from app.agent.security.types import SecurityMessages
 from app.agent.tracing import AgentRunTracer
 from app.services.agent_runner import StreamEvent
@@ -90,10 +89,7 @@ def _make_runner(answers: list[str], summarizer: Any) -> LangGraphAgentRunner:
     return LangGraphAgentRunner(
         _PrebuiltFactory(graph),  # type: ignore[arg-type]
         _DummyResolver(),  # type: ignore[arg-type]
-        AgentRunTracer(enabled=False, security_messages=security_messages),
-        RuntimeSecurityEnforcer(
-            guard=None, security_messages=security_messages, history=history
-        ),
+        AgentRunTracer(enabled=False),
         history,
         load_error_messages(),
     )

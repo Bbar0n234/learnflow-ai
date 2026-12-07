@@ -18,7 +18,7 @@ from learnflow_testing.sse import collect_sse
 from tests.chat.conftest import (
     ThreadViewFactory,
     TitleWiring,
-    security_block_event,
+    cancelled_event,
     text_chunk_event,
 )
 
@@ -50,7 +50,7 @@ async def test_stream_delivers_generated_title_as_non_terminal_event(
     }
 
 
-async def test_stream_omits_title_when_guard_blocks_the_first_event(
+async def test_stream_requests_title_but_delivers_none_behind_a_terminal_cancel(
     client: AsyncClient,
     current_user: User,
     thread_factory: type[ThreadViewFactory],
@@ -58,13 +58,13 @@ async def test_stream_omits_title_when_guard_blocks_the_first_event(
 ) -> None:
     project = await ProjectFactory.create(user=current_user)
     thread = await thread_factory.create(project=project)
-    wired_title_runner.runner.events = [security_block_event()]
+    wired_title_runner.runner.events = [cancelled_event()]
 
     url = f"/api/projects/{project.id}/chats/{thread.thread_id}/messages"
-    async with client.stream("POST", url, json={"content": "prompt injection"}) as resp:
+    async with client.stream("POST", url, json={"content": "stop at once"}) as resp:
         events = await collect_sse(resp)
 
-    # Blocked input never reaches the title model, so nothing is generated and
-    # nothing is delivered — the stream is just the terminal block.
-    assert [e.json()["type"] for e in events] == ["security_block"]
-    assert wired_title_runner.title_generator.calls == []
+    # The title is asked for up front, but ``cancelled`` is terminal: nothing may
+    # follow it on the wire, so the stream is just the terminal event.
+    assert [e.json()["type"] for e in events] == ["cancelled"]
+    assert len(wired_title_runner.title_generator.calls) == 1

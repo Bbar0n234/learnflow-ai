@@ -9,14 +9,14 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Literal
 
 import structlog
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.agent.security.types import Checkpoint, DetectionLayer, SecurityMessages
+from app.agent.security.types import SecurityMessages
 from app.agent.text_limits import truncate
 from app.services.agent_runner import (
     ArtifactPart,
@@ -29,13 +29,6 @@ from app.services.agent_runner import (
 )
 
 logger = structlog.get_logger()
-
-
-@dataclass(frozen=True)
-class InGraphSecurityHit:
-    checkpoint: Checkpoint
-    detection_layer: DetectionLayer | None
-    reason: str
 
 
 def _parse_created_at(value: str | None) -> datetime | None:
@@ -323,37 +316,4 @@ class CheckpointHistory:
         for m in reversed(messages):
             if isinstance(m, AIMessage) and not getattr(m, "tool_calls", None):
                 return str(m.id)
-        return None
-
-    async def latest_redaction(self, thread_id: uuid.UUID) -> InGraphSecurityHit | None:
-        """Scan the latest turn for an in-graph redaction flag (bounded by user msg)."""
-        messages = await self.raw_messages(thread_id)
-        for m in reversed(messages):
-            if isinstance(m, (AIMessage, ToolMessage)) and m.additional_kwargs.get(
-                "security_redacted"
-            ):
-                layer = m.additional_kwargs.get("original_detection_layer")
-                if layer is None:
-                    logger.warning(
-                        "security_redacted set without original_detection_layer",
-                        thread_id=str(thread_id),
-                    )
-                    layer = "unknown"
-                try:
-                    detection_layer: DetectionLayer | None = DetectionLayer(layer)
-                except ValueError:
-                    detection_layer = None
-                checkpoint = (
-                    Checkpoint.TOOL_RESULT
-                    if isinstance(m, ToolMessage)
-                    else Checkpoint.TOOL_CALL_ARG
-                )
-                return InGraphSecurityHit(
-                    checkpoint=checkpoint,
-                    detection_layer=detection_layer,
-                    reason=layer,
-                )
-            # Stop at the previous user message to bound the scan.
-            if isinstance(m, HumanMessage):
-                break
         return None

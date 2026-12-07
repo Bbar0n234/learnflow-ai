@@ -39,7 +39,7 @@ class _CapturingPromptProvider:
 async def test_classify_parses_each_valid_verdict(verdict: Verdict) -> None:
     classifier = make_classifier(guard_classifier_model(verdict))
 
-    result = await classifier.classify("some content", Checkpoint.USER_INPUT)
+    result = await classifier.classify("some content", Checkpoint.TOOL_RESULT)
 
     assert result.verdict is verdict
     assert result.retries == 0
@@ -51,7 +51,7 @@ async def test_classify_parses_each_valid_verdict(verdict: Verdict) -> None:
 async def test_classify_normalizes_case_and_whitespace(raw: str) -> None:
     classifier = make_classifier(fake_chat_model([AIMessage(content=raw)]))
 
-    result = await classifier.classify("content", Checkpoint.USER_INPUT)
+    result = await classifier.classify("content", Checkpoint.TOOL_RESULT)
 
     assert result.verdict is Verdict.INJECTION
 
@@ -62,7 +62,7 @@ async def test_classify_retries_then_succeeds_counts_retries() -> None:
     model = fake_chat_model([AIMessage(content="GARBAGE"), AIMessage(content="CLEAN")])
     classifier = make_classifier(model)
 
-    result = await classifier.classify("content", Checkpoint.USER_INPUT)
+    result = await classifier.classify("content", Checkpoint.TOOL_RESULT)
 
     assert result.verdict is Verdict.CLEAN
     assert result.retries == 1
@@ -73,7 +73,7 @@ async def test_classify_retries_then_succeeds_counts_retries() -> None:
 async def test_classify_exhausts_retries_degrades_to_clean() -> None:
     classifier = make_classifier(garbage_classifier_model())
 
-    result = await classifier.classify("content", Checkpoint.USER_INPUT)
+    result = await classifier.classify("content", Checkpoint.TOOL_RESULT)
 
     assert result.verdict is Verdict.CLEAN
     assert result.degraded is True
@@ -85,7 +85,7 @@ async def test_classify_respects_configured_max_retries() -> None:
     cfg = make_security_config(max_retries=2)
     classifier = make_classifier(garbage_classifier_model(), config=cfg)
 
-    result = await classifier.classify("content", Checkpoint.USER_INPUT)
+    result = await classifier.classify("content", Checkpoint.TOOL_RESULT)
 
     assert result.degraded is True
     assert result.retries == 2
@@ -104,7 +104,7 @@ async def test_classify_passes_formatted_history_into_prompt() -> None:
 
     await classifier.classify(
         "current",
-        Checkpoint.USER_INPUT,
+        Checkpoint.TOOL_RESULT,
         history=[HumanMessage(content="earlier turn")],
     )
 
@@ -121,7 +121,7 @@ async def test_classify_propagates_model_reasoning_into_result() -> None:
     )
     classifier = make_classifier(model)
 
-    result = await classifier.classify("content", Checkpoint.USER_INPUT)
+    result = await classifier.classify("content", Checkpoint.TOOL_RESULT)
 
     assert result.verdict is Verdict.CLEAN
     assert result.reasoning == "looks benign"

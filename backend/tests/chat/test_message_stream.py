@@ -25,7 +25,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from tests.chat.conftest import (
     FakeAgentRunner,
     error_event,
-    security_block_event,
     text_chunk_event,
     trace_id_event,
 )
@@ -94,34 +93,6 @@ async def test_stream_error_event_is_terminal_without_done(
     assert types == ["text_chunk", "error"]
     assert events[0].json()["content"] == "partial"
     assert events[-1].json()["detail"] == "graph failed"
-    assert all(e.json()["type"] != "done" for e in events)
-
-
-async def test_stream_security_block_is_terminal_without_done(
-    client: AsyncClient,
-    current_user: User,
-    db_session: AsyncSession,
-    wired_runner: FakeAgentRunner,
-) -> None:
-    project, thread = await _make_thread(db_session, current_user)
-    wired_runner.events = [
-        text_chunk_event("partial answer"),
-        security_block_event(),
-    ]
-
-    url = f"/api/projects/{project.id}/chats/{thread.thread_id}/messages"
-    async with client.stream("POST", url, json={"content": "hi"}) as response:
-        assert response.status_code == 200
-        events = await collect_sse(response)
-
-    types = [e.json()["type"] for e in events]
-    # security_block is a terminal event distinct from error: no trailing done,
-    # the partial text emitted before the block is preserved on the wire, and
-    # the payload is the generic prod shape — no reason/checkpoint/
-    # detection_layer (design-brief § "Контракт SSE v2").
-    assert types == ["text_chunk", "security_block"]
-    assert events[0].json()["content"] == "partial answer"
-    assert events[-1].json() == {"type": "security_block"}
     assert all(e.json()["type"] != "done" for e in events)
 
 

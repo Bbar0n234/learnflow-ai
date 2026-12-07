@@ -38,7 +38,6 @@ from tests.chat.conftest import (
     error_event,
     heartbeat_event,
     reasoning_chunk_event,
-    security_block_event,
     stream_started_event,
     text_chunk_event,
     tool_call_args_event,
@@ -211,7 +210,6 @@ async def test_send_message_filters_trace_id_and_appends_done() -> None:
     ("terminal_event", "terminal_type"),
     [
         (error_event("graph failed"), "error"),
-        (security_block_event(), "security_block"),
         (cancelled_event(), "cancelled"),
     ],
 )
@@ -227,7 +225,7 @@ async def test_send_message_terminal_event_skips_done(
 
     events = await _drain(service, thread)
 
-    # error/security_block/cancelled and done are mutually exclusive terminal
+    # error/cancelled and done are mutually exclusive terminal
     # events. Partial text emitted before the terminal must survive unchanged,
     # and the terminal payload is forwarded verbatim (prod shape).
     assert [e.type for e in events] == ["text_chunk", terminal_type]
@@ -381,28 +379,6 @@ def test_chat_service_emits_only_the_agreed_synthesised_wire_types() -> None:
     assert emitted == SERVICE_SYNTHESISED_TYPES
 
 
-def test_title_trigger_classifies_every_runner_event_type() -> None:
-    # The auto-title trigger splits the runner's vocabulary in two: events that
-    # prove the USER_INPUT guard cleared the input, and the rest — the prologue
-    # (``stream_started``, ``heartbeat``, and ``cancelled``, which the pacer can
-    # answer with from any point of the run, including before a verdict exists)
-    # plus ``security_block``, the negative verdict itself. A type that belongs
-    # to neither half is a type nobody classified: adding one to the wire and
-    # forgetting this decision costs either a chat its generated name or, on the
-    # side that matters, sends unchecked input to the title model. Only the
-    # union is pinned, so the drift surfaces here rather than in production.
-    cleared = chat_service_module._TITLE_GUARD_CLEARED_TYPES
-    prologue_and_verdict = {
-        "stream_started",
-        "heartbeat",
-        "cancelled",
-        "security_block",
-    }
-
-    assert not cleared & prologue_and_verdict
-    assert cleared | prologue_and_verdict == RUNNER_FORWARDED_TYPES
-
-
 async def test_chat_service_forwards_each_runner_type_and_consumes_trace_id() -> None:
     thread = _thread()
     repo = FakeThreadViewRepo()
@@ -410,7 +386,7 @@ async def test_chat_service_forwards_each_runner_type_and_consumes_trace_id() ->
     runner = FakeAgentRunner()
     runner.last_ai_message_id = "m1"
     # One non-terminal event of every forwarded type, plus trace_id which must be
-    # swallowed. Terminals (error/security_block/cancelled) are exercised
+    # swallowed. Terminals (error/cancelled) are exercised
     # separately so we can reach the synthesised ``done`` here.
     runner.events = [
         trace_id_event("tr-1"),
@@ -425,8 +401,6 @@ async def test_chat_service_forwards_each_runner_type_and_consumes_trace_id() ->
         agent_event_event("sphere_write", {"section_id": "s1"}),
         artifact_created_event(),
         artifact_updated_event(),
-        StreamEvent(type="final_output_review_started", data={}),
-        StreamEvent(type="final_output_review_complete", data={}),
     ]
     service = _build_service(thread_repo=repo, runner=runner)
 
@@ -447,12 +421,9 @@ async def test_chat_service_forwards_each_runner_type_and_consumes_trace_id() ->
         "agent_event",
         "artifact_created",
         "artifact_updated",
-        "final_output_review_started",
-        "final_output_review_complete",
         "done",
     ]
     assert set(forwarded) - {"done"} == RUNNER_FORWARDED_TYPES - {
         "error",
-        "security_block",
         "cancelled",
     }

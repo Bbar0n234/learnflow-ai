@@ -264,7 +264,7 @@ async def test_builtin_mcp_defense_on_drops_a_server_the_guard_flags(
     disabled = await main_module._validate_builtin_mcp(
         # StubGuard duck-types SecurityGuard.check; the parameter is annotated
         # with the concrete class, so mypy needs the same waiver the other
-        # guard suites use (tests/security/test_runtime_security.py).
+        # guard suites use.
         _builtin_server(),
         guard=guard,  # type: ignore[arg-type]
         timeout=5,
@@ -286,7 +286,7 @@ async def test_builtin_mcp_defense_on_keeps_a_server_the_guard_clears(
     disabled = await main_module._validate_builtin_mcp(
         # StubGuard duck-types SecurityGuard.check; the parameter is annotated
         # with the concrete class, so mypy needs the same waiver the other
-        # guard suites use (tests/security/test_runtime_security.py).
+        # guard suites use.
         _builtin_server(),
         guard=guard,  # type: ignore[arg-type]
         timeout=5,

@@ -7,10 +7,8 @@ from pydantic import BaseModel
 
 
 class Checkpoint(StrEnum):
-    USER_INPUT = "user_input"
     TOOL_RESULT = "tool_result"
     TOOL_CALL_ARG = "tool_call_arg"
-    FINAL_OUTPUT = "final_output"
     MCP_METADATA = "mcp_metadata"
     CUSTOM_INSTRUCTIONS_WRITE = "custom_instructions_write"
     KS_WRITE_REST = "ks_write_rest"
@@ -23,14 +21,12 @@ class Direction(StrEnum):
 
 
 _DIRECTION_MAP: dict[Checkpoint, Direction] = {
-    Checkpoint.USER_INPUT: Direction.INBOUND,
     Checkpoint.TOOL_RESULT: Direction.INBOUND,
     Checkpoint.MCP_METADATA: Direction.INBOUND,
     Checkpoint.CUSTOM_INSTRUCTIONS_WRITE: Direction.INBOUND,
     Checkpoint.KS_WRITE_REST: Direction.INBOUND,
     Checkpoint.SKILL_CONTEXT_WRITE: Direction.INBOUND,
     Checkpoint.TOOL_CALL_ARG: Direction.OUTBOUND,
-    Checkpoint.FINAL_OUTPUT: Direction.OUTBOUND,
 }
 
 

@@ -26,7 +26,6 @@ from app.agent.graph import AgentContext
 from app.agent.graph_factory import GraphFactory
 from app.agent.heartbeat import HeartbeatPacer
 from app.agent.prompt_builder import render_attachment_note
-from app.agent.runtime_security import RuntimeSecurityEnforcer
 from app.agent.security.canary import generate_canary_token
 from app.agent.stream_events import StreamEventMapper, TokenChunkMapper
 from app.agent.subagents import SUBAGENT_TAG
@@ -41,8 +40,8 @@ logger = structlog.get_logger()
 class LangGraphAgentRunner:
     """Orchestrates the agent stream and implements the AgentRunner contract.
 
-    Side concerns are delegated to collaborators: ``RuntimeSecurityEnforcer``
-    (guard checkpoints + redaction), ``AgentRunTracer`` (Langfuse spans),
+    Side concerns are delegated to collaborators: ``AgentRunTracer``
+    (Langfuse spans),
     ``CheckpointHistory`` (checkpointer reads/mapping), ``StreamEventMapper``
     (graph updates → SSE events, one fresh instance per run — see
     ``_event_mapper_factory``), ``TokenChunkMapper`` (messages-channel
@@ -56,7 +55,6 @@ class LangGraphAgentRunner:
         graph_factory: GraphFactory,
         model_resolver: ModelConfigResolver,
         tracer: AgentRunTracer,
-        enforcer: RuntimeSecurityEnforcer,
         history: CheckpointHistory,
         error_messages: ErrorMessagesConfig,
         *,
@@ -71,7 +69,6 @@ class LangGraphAgentRunner:
         self._graph_factory = graph_factory
         self._model_resolver = model_resolver
         self._tracer = tracer
-        self._enforcer = enforcer
         self._history = history
         self._error_messages = error_messages
         # Only `headers.attachment_note` is read off this — an empty default
@@ -112,7 +109,7 @@ class LangGraphAgentRunner:
             cancel_event.set()
 
         async def _run_turn() -> AsyncGenerator[StreamEvent, None]:
-            """One full agent turn: setup, graph run, security reviews.
+            """One full agent turn: setup and graph run.
 
             Runs *inside* the heartbeat pacer (see below) — the pacer emits
             ``heartbeat`` for any silence here (setup included) and detects
@@ -161,9 +158,6 @@ class LangGraphAgentRunner:
             full_response = ""
             token_mapper = self._token_mapper_factory()
             event_mapper = self._event_mapper_factory()
-            last_message_id: str | None = None
-            injection_emitted = False
-            chunks_processed = 0
 
             with self._tracer.run(
                 content=content,
@@ -171,26 +165,6 @@ class LangGraphAgentRunner:
                 thread_id=thread_id,
                 project_id=project_id,
             ) as span:
-                # --- Pre-graph security check (USER_INPUT) ---
-                guard_result = await self._enforcer.check_user_input(
-                    thread_id=thread_id,
-                    content=content,
-                    canary_token=canary_token,
-                    graph=graph,
-                    session=session,
-                )
-                if (
-                    guard_result is not None
-                    and guard_result.verdict.value == "INJECTION"
-                ):
-                    span.finalize_blocked(guard_result)
-                    yield StreamEvent(type="security_block", data={})
-                    for _ev in self._trace_id_event(span):
-                        yield _ev
-                    return
-                if guard_result is not None:
-                    span.score(guard_result.verdict, guard_result.detection_layer)
-
                 config: dict[str, Any] = {"configurable": {"thread_id": str(thread_id)}}
                 if span.callback_handler:
                     config["callbacks"] = [span.callback_handler]
@@ -250,7 +224,7 @@ class LangGraphAgentRunner:
                                 chunk_metadata.get("tags") or ()
                             ):
                                 # Subagent LLM tokens: dropped before full_response
-                                # accumulation and canary/mid-stream checks (design-brief
+                                # accumulation (design-brief
                                 # § "Стриминг: изоляция токенов субагента"). cancel_event
                                 # is still checked every iteration at the top of this
                                 # loop, so cancellation stays responsive during a
@@ -259,56 +233,13 @@ class LangGraphAgentRunner:
                                 continue
                             if not isinstance(msg_chunk, AIMessageChunk):
                                 continue
-                            if msg_chunk.id is not None:
-                                last_message_id = str(msg_chunk.id)
 
                             # ``token_mapper`` splits the raw chunk into its
                             # text/reasoning/tool-call-assembly events. Only
-                            # ``text_chunk`` feeds full_response and the
-                            # canary/mid-stream guard — reasoning and
-                            # tool_call_* stream live without guard
-                            # involvement (design-brief § "Контракт SSE v2":
-                            # a conscious boundary, not an oversight).
-                            blocked = False
+                            # ``text_chunk`` feeds full_response.
                             for token_event in token_mapper.map_chunk(msg_chunk):
                                 if token_event.type == "text_chunk":
-                                    token_text = token_event.data["content"]
-                                    full_response += token_text
-                                    chunks_processed += 1
-
-                                    tail_len = RuntimeSecurityEnforcer.tail_window_len(
-                                        canary_token
-                                    )
-                                    tail = full_response[
-                                        -(tail_len + len(token_text)) :
-                                    ]
-                                    mid_outcome = await self._enforcer.check_mid_stream(
-                                        thread_id=thread_id,
-                                        full_response=full_response,
-                                        tail=tail,
-                                        canary_token=canary_token,
-                                        graph=graph,
-                                        config=config,
-                                        last_message_id=last_message_id,
-                                        session=session,
-                                    )
-                                    if mid_outcome is not None:
-                                        injection_emitted = True
-                                        span.record_mid_stream_hit(
-                                            thread_id=thread_id,
-                                            full_response=full_response,
-                                            tail=tail,
-                                            result=mid_outcome.result,
-                                            chunks_processed=chunks_processed,
-                                        )
-                                        span.finalize_blocked(mid_outcome.result)
-                                        yield StreamEvent(
-                                            type="security_block", data={}
-                                        )
-                                        for _ev in self._trace_id_event(span):
-                                            yield _ev
-                                        blocked = True
-                                        break
+                                    full_response += token_event.data["content"]
 
                                 if token_event.type == "tool_call_started":
                                     # Recorded so the updates-channel mapper can
@@ -323,9 +254,6 @@ class LangGraphAgentRunner:
                                     )
 
                                 yield token_event
-
-                            if blocked:
-                                return
 
                         elif mode == "updates":
                             for event in event_mapper.updates(data):
@@ -406,51 +334,13 @@ class LangGraphAgentRunner:
                         status=status,
                     )
 
-                # --- End-of-stream FINAL_OUTPUT classifier ---
-                if not stream_error and not injection_emitted and full_response:
-                    # review_events: при выключенной LLM-защите (enforcer без
-                    # guard) проверка — no-op, и пара review-событий не эмитится
-                    # вовсе — индикатор «проверяю ответ» не врёт пользователю.
-                    review_events = self._enforcer.active
-                    if review_events:
-                        yield StreamEvent(type="final_output_review_started", data={})
-                    final_outcome = await self._enforcer.check_final_output(
-                        thread_id=thread_id,
-                        full_response=full_response,
-                        canary_token=canary_token,
-                        graph=graph,
-                        config=config,
-                        last_message_id=last_message_id,
-                        session=session,
-                    )
-                    if final_outcome is not None:
-                        injection_emitted = True
-                        span.finalize_blocked(final_outcome.result)
-                        yield StreamEvent(type="security_block", data={})
-                        for _ev in self._trace_id_event(span):
-                            yield _ev
-                        return
-                    if review_events:
-                        yield StreamEvent(type="final_output_review_complete", data={})
-
-                # --- Post-stream in-graph INJECTION inspection ---
-                if not injection_emitted and not stream_error:
-                    in_graph = await self._enforcer.inspect_in_graph(
-                        thread_id=thread_id, session=session
-                    )
-                    if in_graph is not None:
-                        injection_emitted = True
-                        span.finalize_blocked(in_graph.result)
-                        yield StreamEvent(type="security_block", data={})
-
-                if not injection_emitted:
-                    logger.debug(
-                        "agent reply",
-                        thread_id=str(thread_id),
-                        preview=full_response[:500],
-                        length=len(full_response),
-                    )
-                    span.set_output(full_response)
+                logger.debug(
+                    "agent reply",
+                    thread_id=str(thread_id),
+                    preview=full_response[:500],
+                    length=len(full_response),
+                )
+                span.set_output(full_response)
 
             for _ev in self._trace_id_event(span):
                 yield _ev

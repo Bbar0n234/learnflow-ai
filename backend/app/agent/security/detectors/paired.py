@@ -24,7 +24,6 @@ class PairedToolIdentifierDetector:
     layer = DetectionLayer.PAIRED
     applies_to = frozenset(
         {
-            Checkpoint.FINAL_OUTPUT,
             Checkpoint.TOOL_CALL_ARG,
         }
     )

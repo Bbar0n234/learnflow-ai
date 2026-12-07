@@ -61,7 +61,7 @@ async def test_observe_disabled_yields_inert_handle() -> None:
     observer = GuardObserver(enabled=False)
 
     async with observer.observe(
-        Checkpoint.USER_INPUT, "content", enabled=False
+        Checkpoint.TOOL_RESULT, "content", enabled=False
     ) as handle:
         assert isinstance(handle, ObservationHandle)
 
@@ -72,11 +72,11 @@ async def test_observe_without_client_finalize_does_not_raise() -> None:
 
     result = GuardResult(
         verdict=Verdict.INJECTION,
-        checkpoint=Checkpoint.USER_INPUT,
+        checkpoint=Checkpoint.TOOL_RESULT,
         direction=Direction.INBOUND,
     )
 
-    async with observer.observe(Checkpoint.USER_INPUT, "content") as handle:
+    async with observer.observe(Checkpoint.TOOL_RESULT, "content") as handle:
         # Must not raise even though no Langfuse observation backs the handle.
         handle.finalize(result)
 
@@ -91,7 +91,7 @@ def test_observation_handle_finalize_is_noop_without_observations(
     handle = ObservationHandle(None, root_obs=None)
     result = GuardResult(
         verdict=verdict,
-        checkpoint=Checkpoint.FINAL_OUTPUT,
+        checkpoint=Checkpoint.TOOL_CALL_ARG,
         direction=Direction.OUTBOUND,
     )
 
@@ -116,7 +116,7 @@ def test_finalize_swallows_observation_errors() -> None:
     handle = ObservationHandle(_RaisingObservation(), root_obs=_RaisingObservation())
     result = GuardResult(
         verdict=Verdict.INJECTION,
-        checkpoint=Checkpoint.FINAL_OUTPUT,
+        checkpoint=Checkpoint.TOOL_CALL_ARG,
         direction=Direction.OUTBOUND,
     )
 
@@ -154,7 +154,7 @@ def test_finalize_sets_guard_observation_level_per_verdict(
     handle = ObservationHandle(guard_obs, root_obs=None)
     result = GuardResult(
         verdict=verdict,
-        checkpoint=Checkpoint.USER_INPUT,
+        checkpoint=Checkpoint.TOOL_RESULT,
         direction=Direction.INBOUND,
     )
 
@@ -183,7 +183,7 @@ def test_finalize_marks_root_trace_blocked_only_on_injection(
     handle = ObservationHandle(None, root_obs=root_obs)
     result = GuardResult(
         verdict=verdict,
-        checkpoint=Checkpoint.FINAL_OUTPUT,
+        checkpoint=Checkpoint.TOOL_CALL_ARG,
         direction=Direction.OUTBOUND,
     )
 
@@ -202,7 +202,7 @@ def test_finalize_propagates_detection_layer_and_details_into_metadata() -> None
     handle = ObservationHandle(guard_obs, root_obs=None)
     result = GuardResult(
         verdict=Verdict.INJECTION,
-        checkpoint=Checkpoint.USER_INPUT,
+        checkpoint=Checkpoint.TOOL_RESULT,
         direction=Direction.INBOUND,
         detection_layer=DetectionLayer.CANARY,
         details={"reason": "canary-token-leak"},

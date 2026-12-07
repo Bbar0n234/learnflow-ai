@@ -31,7 +31,6 @@ from app.agent.config import (
 )
 from app.agent.graph_factory import GraphFactory
 from app.agent.runner import LangGraphAgentRunner
-from app.agent.runtime_security import RuntimeSecurityEnforcer
 from app.agent.security.classifier import LLMClassifier
 from app.agent.security.config import checkpoint_configs, load_security_config
 from app.agent.security.corpus import (
@@ -674,22 +673,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             logger.warning("CANARY_SECRET not configured, canary protection disabled")
 
         checkpoint_history = CheckpointHistory(checkpointer, security_config.messages)
-        runtime_security = RuntimeSecurityEnforcer(
-            guard=security_guard,
-            security_messages=security_config.messages,
-            history=checkpoint_history,
-            session_factory=app.state.session_factory,
-        )
-        agent_tracer = AgentRunTracer(
-            enabled=langfuse_enabled,
-            security_messages=security_config.messages,
-        )
+        agent_tracer = AgentRunTracer(enabled=langfuse_enabled)
 
         app.state.agent_runner = LangGraphAgentRunner(
             graph_factory=graph_factory,
             model_resolver=model_resolver,
             tracer=agent_tracer,
-            enforcer=runtime_security,
             history=checkpoint_history,
             error_messages=error_messages,
             event_mapper_factory=StreamEventMapper,

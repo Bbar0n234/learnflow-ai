@@ -3,7 +3,7 @@
 Here the runner is driven by a *scripted* graph: a fake whose ``astream``
 replays a chosen ``(mode, data)`` sequence over the three channels the contract
 is built on — ``messages``, ``updates``, ``custom``. Everything else around the
-runner is real (``RuntimeSecurityEnforcer`` with the guard off, a real
+runner is real (a real
 ``CheckpointHistory`` over ``InMemorySaver``, a disabled tracer), so what these
 cases assert is the runner's own translation and lifecycle work, without an LLM
 in the loop deciding what the channels contain.
@@ -11,7 +11,7 @@ in the loop deciding what the channels contain.
 That is the seam where the contract's trickier promises live: a domain
 ``agent_event`` is wrapped while a subagent's lifecycle event is passed through
 untouched, a tool call announced by the token channel and then cut by the guard
-is reported as cancelled, reasoning never feeds the output guard, and a
+is reported as cancelled, and a
 cancellation is answered with the terminal ``cancelled`` even while the graph
 sits inside one long iteration. Runs through the *real* graph (a real tool
 emitting a real ``agent_event``) live in ``test_runner.py``.
@@ -29,15 +29,7 @@ from app.agent.checkpoint_history import CheckpointHistory
 from app.agent.config import ResolvedModelConfig, load_error_messages
 from app.agent.heartbeat import HeartbeatPacer
 from app.agent.runner import LangGraphAgentRunner
-from app.agent.runtime_security import RuntimeSecurityEnforcer, SecurityOutcome
-from app.agent.security.types import (
-    Checkpoint,
-    DetectionLayer,
-    Direction,
-    GuardResult,
-    SecurityMessages,
-    Verdict,
-)
+from app.agent.security.types import SecurityMessages
 from app.agent.tracing import AgentRunTracer
 from app.services.agent_runner import StreamEvent
 from langchain_core.messages import AIMessage, AIMessageChunk
@@ -101,75 +93,21 @@ class _DummyResolver:
     """Unused: ``model_config`` is passed to ``stream``, so ``resolve`` is skipped."""
 
 
-class _StagedEnforcer:
-    """Stub enforcer flagging INJECTION at a chosen runtime checkpoint.
-
-    ``user_input_blocks`` counts down, so a runner can be made to block the
-    first run and pass the next one — the two-run setup the cleanup cases need.
-    """
-
-    def __init__(self, *, user_input_blocks: int = 0, mid: bool = False) -> None:
-        self._user_input_blocks = user_input_blocks
-        self._mid = mid
-
-    async def check_user_input(self, **_kwargs: Any) -> GuardResult | None:
-        if self._user_input_blocks <= 0:
-            return None
-        self._user_input_blocks -= 1
-        return GuardResult(
-            verdict=Verdict.INJECTION,
-            checkpoint=Checkpoint.USER_INPUT,
-            direction=Direction.INBOUND,
-            detection_layer=None,
-        )
-
-    async def check_mid_stream(self, **_kwargs: Any) -> SecurityOutcome | None:
-        if not self._mid:
-            return None
-        return SecurityOutcome(
-            reason="unicode",
-            result=GuardResult(
-                verdict=Verdict.INJECTION,
-                checkpoint=Checkpoint.FINAL_OUTPUT,
-                direction=Direction.OUTBOUND,
-                detection_layer=DetectionLayer.UNICODE,
-            ),
-        )
-
-    async def check_final_output(self, **_kwargs: Any) -> SecurityOutcome | None:
-        return None
-
-    async def inspect_in_graph(self, **_kwargs: Any) -> SecurityOutcome | None:
-        return None
-
-
-def _make_runner(
-    factory: _FakeFactory,
-    *,
-    enforcer: Any | None = None,
-) -> LangGraphAgentRunner:
+def _make_runner(factory: _FakeFactory) -> LangGraphAgentRunner:
     security_messages = SecurityMessages()
     history = CheckpointHistory(InMemorySaver(), security_messages)
     return LangGraphAgentRunner(
         factory,  # type: ignore[arg-type]
         _DummyResolver(),  # type: ignore[arg-type]
-        AgentRunTracer(enabled=False, security_messages=security_messages),
-        enforcer
-        or RuntimeSecurityEnforcer(
-            guard=None, security_messages=security_messages, history=history
-        ),
+        AgentRunTracer(enabled=False),
         history,
         load_error_messages(),
         heartbeat_pacer=HeartbeatPacer(interval=PACER_INTERVAL),
     )
 
 
-def _runner_for(
-    events: list[tuple[str, Any]],
-    *,
-    enforcer: Any | None = None,
-) -> LangGraphAgentRunner:
-    return _make_runner(_FakeFactory(_ScriptedGraph(events)), enforcer=enforcer)
+def _runner_for(events: list[tuple[str, Any]]) -> LangGraphAgentRunner:
+    return _make_runner(_FakeFactory(_ScriptedGraph(events)))
 
 
 def _stream(
@@ -406,48 +344,17 @@ async def test_a_guard_cut_does_not_cancel_a_previous_runs_call() -> None:
     assert [e.type for e in second if e.type == "tool_call_cancelled"] == []
 
 
-# --- reasoning is streamed, never guarded ------------------------------------
+# --- reasoning ---------------------------------------------------------------
 
 
-async def test_reasoning_only_turn_streams_reasoning_and_skips_the_review() -> None:
-    # The end-of-stream review runs on the *answer*; a turn that produced only
-    # reasoning has no answer to review (streaming.md § «final_output_review_*»).
+async def test_reasoning_only_turn_streams_reasoning() -> None:
     runner = _runner_for([_reasoning_chunk("weighing the options")])
 
     events = await _collect(runner)
 
     reasoning = [e for e in events if e.type == "reasoning_chunk"]
     assert [e.data["content"] for e in reasoning] == ["weighing the options"]
-    assert "final_output_review_started" not in [e.type for e in events]
-
-
-async def test_reasoning_does_not_reach_the_output_guard() -> None:
-    # Conscious boundary of the design brief: reasoning streams live without
-    # guard involvement, so an enforcer that blocks everything it is shown must
-    # never be shown a reasoning chunk.
-    runner = _runner_for(
-        [_reasoning_chunk("some thought")], enforcer=_StagedEnforcer(mid=True)
-    )
-
-    events = await _collect(runner)
-
-    types = [e.type for e in events]
-    assert "reasoning_chunk" in types
-    assert "security_block" not in types
-
-
-async def test_text_still_reaches_the_output_guard() -> None:
-    # The counterpart of the case above — the guard must stay wired to text,
-    # otherwise the previous case would pass for the wrong reason.
-    runner = _runner_for(
-        [_text_chunk("leaked secret")], enforcer=_StagedEnforcer(mid=True)
-    )
-
-    events = await _collect(runner)
-
-    types = [e.type for e in events]
-    assert "security_block" in types
-    assert "text_chunk" not in types
+    assert "text_chunk" not in [e.type for e in events]
 
 
 # --- cancellation ------------------------------------------------------------
@@ -496,22 +403,6 @@ async def test_a_completed_run_leaves_no_cancellation_state_behind() -> None:
     thread_id = uuid.uuid4()
     runner = _runner_for([_text_chunk("first")])
     await _collect(runner, thread_id)
-
-    await runner.cancel(thread_id=thread_id)
-    second = await _collect(runner, thread_id)
-
-    assert "cancelled" in [e.type for e in second]
-
-
-async def test_a_run_blocked_before_the_graph_leaves_no_state_behind() -> None:
-    # Same guarantee on the early-return path: the pre-graph USER_INPUT block
-    # returns out of the middle of the run, and the cleanup must still happen.
-    thread_id = uuid.uuid4()
-    runner = _runner_for(
-        [_text_chunk("second run")], enforcer=_StagedEnforcer(user_input_blocks=1)
-    )
-    blocked_run = await _collect(runner, thread_id)
-    assert "security_block" in [e.type for e in blocked_run]
 
     await runner.cancel(thread_id=thread_id)
     second = await _collect(runner, thread_id)

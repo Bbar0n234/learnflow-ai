@@ -6,8 +6,7 @@ miss / an error). We assert the mapping behavior: one turn (``HumanMessage`` up
 to the next) collapses into a single assistant ``Message`` with ordered
 ``parts``, tool calls pair up with their ``ToolMessage`` by id, redacted
 content is swapped consistently on both ``content`` and ``parts``, and
-``created_at`` parses; the last-AI lookup skips tool-call turns; redaction
-scan finds the latest flag and is bounded by the previous human message.
+``created_at`` parses; the last-AI lookup skips tool-call turns.
 """
 
 from __future__ import annotations
@@ -17,7 +16,7 @@ from typing import Any
 
 import pytest
 from app.agent.checkpoint_history import CheckpointHistory
-from app.agent.security.types import Checkpoint, DetectionLayer, SecurityMessages
+from app.agent.security.types import SecurityMessages
 from app.agent.text_limits import TRUNCATION_LIMIT
 from app.services.agent_runner import (
     ArtifactPart,
@@ -399,101 +398,6 @@ async def test_last_ai_message_id_none_when_no_plain_assistant() -> None:
     messages = [HumanMessage(content="hi", id="h1")]
 
     assert await _history(messages).last_ai_message_id(THREAD) is None
-
-
-# --- latest_redaction -------------------------------------------------------
-
-
-@pytest.mark.unit
-async def test_latest_redaction_flags_redacted_tool_message_as_tool_result() -> None:
-    messages = [
-        HumanMessage(content="q", id="h1"),
-        ToolMessage(
-            content="[blocked]",
-            id="t1",
-            tool_call_id="c",
-            name="x",
-            additional_kwargs={
-                "security_redacted": True,
-                "original_detection_layer": DetectionLayer.CANARY.value,
-            },
-        ),
-    ]
-
-    hit = await _history(messages).latest_redaction(THREAD)
-
-    assert hit is not None
-    assert hit.checkpoint is Checkpoint.TOOL_RESULT
-    assert hit.detection_layer is DetectionLayer.CANARY
-
-
-@pytest.mark.unit
-async def test_latest_redaction_flags_redacted_ai_message_as_tool_call_arg() -> None:
-    messages = [
-        AIMessage(
-            content="",
-            id="a1",
-            additional_kwargs={
-                "security_redacted": True,
-                "original_detection_layer": DetectionLayer.LLM_CLASSIFIER.value,
-            },
-        )
-    ]
-
-    hit = await _history(messages).latest_redaction(THREAD)
-
-    assert hit is not None
-    assert hit.checkpoint is Checkpoint.TOOL_CALL_ARG
-
-
-@pytest.mark.unit
-async def test_latest_redaction_invalid_layer_yields_none_layer() -> None:
-    messages = [
-        AIMessage(
-            content="",
-            id="a1",
-            additional_kwargs={
-                "security_redacted": True,
-                "original_detection_layer": "not-a-real-layer",
-            },
-        )
-    ]
-
-    hit = await _history(messages).latest_redaction(THREAD)
-
-    assert hit is not None
-    assert hit.detection_layer is None
-
-
-@pytest.mark.unit
-async def test_latest_redaction_scan_is_bounded_by_previous_human_message() -> None:
-    # A redaction older than the latest human turn must not be reported.
-    messages = [
-        AIMessage(
-            content="",
-            id="a_old",
-            additional_kwargs={
-                "security_redacted": True,
-                "original_detection_layer": DetectionLayer.CANARY.value,
-            },
-        ),
-        HumanMessage(content="new question", id="h2"),
-        AIMessage(content="clean answer", id="a_new"),
-    ]
-
-    hit = await _history(messages).latest_redaction(THREAD)
-
-    assert hit is None
-
-
-@pytest.mark.unit
-async def test_latest_redaction_none_when_no_redaction_present() -> None:
-    messages = [
-        HumanMessage(content="q", id="h1"),
-        AIMessage(content="clean", id="a1"),
-    ]
-
-    assert await _history(messages).latest_redaction(THREAD) is None
 
 
 # --- artifact parts (feat-011: the chat <-> artifact link lives here now) ----

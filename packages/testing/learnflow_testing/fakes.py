@@ -141,8 +141,8 @@ class StubGuard:
         # already assert on. Kept verbatim — do not change its shape.
         self.calls: list[tuple[str, Checkpoint]] = []
         # Full per-call record (all kwargs) for contracts that assert the guard
-        # was invoked with e.g. ``skip_classifier=True, observe=False`` on a
-        # mid-stream FINAL_OUTPUT — invisible in the ``calls`` tuples.
+        # was invoked with e.g. ``skip_classifier=True, observe=False`` —
+        # invisible in the ``calls`` tuples.
         self.call_records: list[dict[str, Any]] = []
 
     async def check(

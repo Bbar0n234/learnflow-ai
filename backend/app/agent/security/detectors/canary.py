@@ -17,10 +17,8 @@ class CanaryDetector:
     layer = DetectionLayer.CANARY
     applies_to = frozenset(
         {
-            Checkpoint.USER_INPUT,
             Checkpoint.TOOL_RESULT,
             Checkpoint.TOOL_CALL_ARG,
-            Checkpoint.FINAL_OUTPUT,
             Checkpoint.CUSTOM_INSTRUCTIONS_WRITE,
             Checkpoint.KS_WRITE_REST,
             Checkpoint.SKILL_CONTEXT_WRITE,

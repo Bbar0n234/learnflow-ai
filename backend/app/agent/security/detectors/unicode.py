@@ -72,7 +72,6 @@ class UnicodeDetector:
     layer = DetectionLayer.UNICODE
     applies_to = frozenset(
         {
-            Checkpoint.USER_INPUT,
             Checkpoint.TOOL_RESULT,
             Checkpoint.MCP_METADATA,
             Checkpoint.CUSTOM_INSTRUCTIONS_WRITE,

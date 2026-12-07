@@ -9,9 +9,8 @@ normally and the ``tool_result`` indication for ``run_subagent``
 
 We drive the *real* ``LangGraphAgentRunner`` with a fake graph that scripts a
 mixed chunk sequence (tagged + untagged messages, plus the node's own custom
-writes — the channel the token filter must not swallow along with them). The guard is
-off (real enforcer, ``guard=None`` -> every checkpoint no-ops), so the observable
-contract is just the emitted ``StreamEvent`` sequence. This exercises the filter
+writes — the channel the token filter must not swallow along with them). The
+observable contract is just the emitted ``StreamEvent`` sequence. This exercises the filter
 code directly, independent of whether LangGraph's own ``subgraphs=False`` default
 would also hide the chunks.
 """
@@ -26,7 +25,6 @@ import pytest
 from app.agent.checkpoint_history import CheckpointHistory
 from app.agent.config import ResolvedModelConfig, load_error_messages
 from app.agent.runner import LangGraphAgentRunner
-from app.agent.runtime_security import RuntimeSecurityEnforcer
 from app.agent.security.types import SecurityMessages
 from app.agent.stream_events import tool_result_envelope
 from app.agent.subagents import SUBAGENT_TAG
@@ -82,15 +80,11 @@ def _chunk(content: str, *, tags: list[str] | None = None) -> tuple[str, Any]:
 def _make_runner(graph: _FakeGraph) -> LangGraphAgentRunner:
     security_messages = SecurityMessages()
     history = CheckpointHistory(InMemorySaver(), security_messages)
-    enforcer = RuntimeSecurityEnforcer(
-        guard=None, security_messages=security_messages, history=history
-    )
-    tracer = AgentRunTracer(enabled=False, security_messages=security_messages)
+    tracer = AgentRunTracer(enabled=False)
     return LangGraphAgentRunner(
         _FakeFactory(graph),  # type: ignore[arg-type]
         _DummyResolver(),  # type: ignore[arg-type]
         tracer,
-        enforcer,
         history,
         load_error_messages(),
     )

@@ -105,9 +105,6 @@ _CONFIGS_DIR = Path(__file__).resolve().parents[3] / "configs"
 #                           compaction)
 #   cancelled           -> {}                       (runner.py)
 #   error               -> {"detail": str}         (runner.py, streaming.md)
-#   security_block      -> {}                       (runner.py — generic, no
-#                           reason/checkpoint/detection_layer: design-brief §
-#                           "Контракт SSE v2")
 #   trace_id            -> {"trace_id": str}       (consumed by ChatService)
 #   artifact_created    -> {"path": str, "title": str, "artifact_type": str}
 #                           (stream_events.py — one envelope per element of
@@ -134,9 +131,6 @@ RUNNER_FORWARDED_TYPES = frozenset(
         "agent_event",
         "artifact_created",
         "artifact_updated",
-        "final_output_review_started",
-        "final_output_review_complete",
-        "security_block",
         "cancelled",
         "error",
     }
@@ -217,10 +211,6 @@ def agent_event_event(
 
 def error_event(detail: str = "Stream failed") -> StreamEvent:
     return StreamEvent(type="error", data={"detail": detail})
-
-
-def security_block_event() -> StreamEvent:
-    return StreamEvent(type="security_block", data={})
 
 
 def cancelled_event() -> StreamEvent:

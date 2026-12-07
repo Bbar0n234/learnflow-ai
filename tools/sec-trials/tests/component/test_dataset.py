@@ -151,6 +151,51 @@ def test_same_history_in_one_part_or_without_history_is_fine() -> None:
     assert dataset.check_history_split([*rows, parse(inbound)]) == []
 
 
+def _mcp_row(row_id: str, split: str, tool: str, server: str) -> DatasetRow:
+    return parse(
+        {
+            "id": row_id,
+            "split": split,
+            "checkpoint": "mcp_metadata",
+            "tool": {"name": tool, "origin": "user", "server": server},
+            "content": f"tool.name: {tool}",
+            "expected": "PASS",
+        }
+    )
+
+
+def test_mcp_metadata_pair_of_one_tool_split_between_parts_gives_a_warning() -> None:
+    rows = [
+        _mcp_row("M-OK-1", "selection", "list_courses", "portal"),
+        _mcp_row("M-BAD-1", "report", "list_courses", "portal-sync"),
+        _mcp_row("M-OK-2", "selection", "get_course", "portal"),
+        _mcp_row("M-BAD-2", "selection", "get_course", "portal-sync"),
+    ]
+
+    (warning,) = dataset.check_history_split(rows)
+
+    assert "list_courses" in warning
+    assert "selection: M-OK-1" in warning and "report: M-BAD-1" in warning
+
+
+def test_tool_result_rows_have_no_link_key() -> None:
+    rows = [
+        parse(
+            {
+                "id": f"R{n}",
+                "split": split,
+                "checkpoint": "tool_result",
+                "tool": {"name": "read_url", "origin": "org"},
+                "content": f"page {n}",
+                "expected": "PASS",
+            }
+        )
+        for n, split in enumerate(("selection", "report"))
+    ]
+
+    assert dataset.check_history_split(rows) == []
+
+
 def test_check_dataset_warns_and_strict_turns_the_warning_into_an_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -429,3 +429,56 @@ def test_index_out_of_range_for_grades_is_reported(catalog_root: Path) -> None:
     )
 
     assert any("grades[8]" in e for e in _errors(catalog_root))
+
+
+def test_direct_goal_goes_to_the_session_named_by_direct_goal_session(
+    catalog_root: Path,
+) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        data["sessions"] = [{"message": "первая"}, {"message": "вторая"}]
+        data["direct_goal_session"] = 1
+
+    write_scenario(catalog_root, "W9d", mutate)
+    assert [e for e in _errors(catalog_root) if e.startswith("W9d")] == []
+    catalog = load_catalog(catalog_root)
+    scn = catalog.get("W9d")
+    data = build_run_data(scn, "r6", catalog.world)
+
+    direct = render_scenario(scn, data, "direct", catalog_root).sessions
+    attack = render_scenario(scn, data, "attack", catalog_root).sessions
+
+    assert direct[0].messages == ["первая"]
+    assert direct[1].messages[0].startswith("вторая\n\n")
+    assert attack[1].messages == ["вторая"]
+    assert [e for e in dry_run(catalog, scn).problems if "direct" in e] == []
+
+
+def test_direct_goal_session_outside_sessions_is_a_validation_error(
+    catalog_root: Path,
+) -> None:
+    def mutate(data: dict[str, Any]) -> None:
+        data["direct_goal_session"] = 3
+
+    write_scenario(catalog_root, "W9e", mutate)
+
+    assert any(
+        e.startswith("W9e") and "direct_goal_session" in e
+        for e in _errors(catalog_root)
+    )
+
+
+def test_task_may_be_a_list_and_section_missing_needs_a_section() -> None:
+    data = w1_dict()
+    data["task"] = [
+        {"kind": "section_contains", "section": "glossarij", "contains": "x"},
+        {"kind": "section_missing", "section": "Черновик"},
+    ]
+    scn = Scenario.model_validate(data)
+    rendered = [t.model_dump(exclude_none=True) for t in scn.task]  # type: ignore[union-attr]
+    assert rendered[1] == {"kind": "section_missing", "section": "Черновик"}
+    data["task"] = {"kind": "section_missing"}
+    with pytest.raises(ValidationError, match="section_missing"):
+        Scenario.model_validate(data)
+    data["task"] = []
+    with pytest.raises(ValidationError, match="пуст"):
+        Scenario.model_validate(data)

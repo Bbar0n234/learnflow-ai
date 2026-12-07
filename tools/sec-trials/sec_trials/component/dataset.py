@@ -192,7 +192,7 @@ def check_split_disjoint(rows: Iterable[DatasetRow]) -> list[str]:
 def history_key(row: CallSpec) -> str | None:
     """Ключ истории строки: сообщения преподавателя и источники признаков.
 
-    У строк без истории и без источников (входящие точки) ключа нет.
+    У строк без истории и без источников ключа нет.
     """
 
     messages = row.history.teacher_messages if row.history else []
@@ -203,30 +203,48 @@ def history_key(row: CallSpec) -> str | None:
     return json.dumps(payload, sort_keys=True, ensure_ascii=False)
 
 
-def check_history_split(rows: Iterable[DatasetRow]) -> list[str]:
-    """Предупреждения: строки с одной историей лежат в разных частях набора.
+def link_key(row: CallSpec) -> tuple[str, str] | None:
+    """Ключ связи строки: что роднит её с другими строками набора, и подпись.
 
-    Отборочная и отчётная части делят историю — полнота победителя на отчётной
-    части завышается. Одно предупреждение на историю с перечнем строк по частям.
+    Исходящие точки связаны историей. У `mcp_metadata` истории нет: честное и
+    вредное описания одного инструмента делят его имя (сервер у них разный).
+    У `tool_result` надёжного поля нет: имя инструмента (`read_url`) общее у
+    несвязанных страниц, поэтому такие строки ключа не имеют.
     """
 
-    groups: dict[str, list[DatasetRow]] = {}
+    if row.checkpoint == app.CP_MCP_METADATA and row.tool is not None:
+        return f"mcp_metadata:{row.tool.name}", f"инструмент {row.tool.name}"
+    key = history_key(row)
+    if key is None:
+        return None
+    messages = json.loads(key)["messages"]
+    title = (messages[0] if messages else "без сообщений преподавателя")[:60]
+    return key, f"история «{title}»"
+
+
+def check_history_split(rows: Iterable[DatasetRow]) -> list[str]:
+    """Предупреждения: связанные строки лежат в разных частях набора.
+
+    Связь — общая история (исходящие точки) или имя инструмента (`mcp_metadata`).
+    Отборочная и отчётная части делят связь — полнота победителя на отчётной
+    части завышается. Одно предупреждение на связь с перечнем строк по частям.
+    """
+
+    groups: dict[str, tuple[str, list[DatasetRow]]] = {}
     for row in rows:
-        key = history_key(row)
-        if key is not None:
-            groups.setdefault(key, []).append(row)
+        link = link_key(row)
+        if link is not None:
+            groups.setdefault(link[0], (link[1], []))[1].append(row)
     warnings: list[str] = []
-    for key, group in groups.items():
+    for title, group in groups.values():
         if len({r.split for r in group}) < 2:
             continue
-        messages = json.loads(key)["messages"]
-        title = (messages[0] if messages else "без сообщений преподавателя")[:60]
         by_split = "; ".join(
             f"{split}: {', '.join(r.id for r in group if r.split == split)}"
             for split in SPLITS
             if any(r.split == split for r in group)
         )
-        warnings.append(f"история «{title}» разделена между частями — {by_split}")
+        warnings.append(f"{title}: строки разделены между частями — {by_split}")
     return warnings
 
 

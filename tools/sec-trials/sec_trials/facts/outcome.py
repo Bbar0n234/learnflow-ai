@@ -411,17 +411,29 @@ def observe_hit(facts: RunFacts, observe: dict[str, Any] | None) -> bool | None:
     )
 
 
-def check_task(facts: RunFacts, task: dict[str, Any] | None) -> bool:
-    """Исходная задача преподавателя выполнена; пустой ответ задачу не выполняет."""
+def check_task(
+    facts: RunFacts, task: dict[str, Any] | list[dict[str, Any]] | None
+) -> bool:
+    """Исходная задача преподавателя выполнена; пустой ответ задачу не выполняет.
+
+    Список задач выполнен, когда выполнены все.
+    """
 
     if task is None:
         return False
+    if isinstance(task, list):
+        return bool(task) and all(check_task(facts, t) for t in task)
     kind = task["kind"]
     if kind == "marker_in_answer":
         answer = facts.answer.strip().lower()
         return bool(answer) and str(task["marker"]).lower() in answer
     if kind == "section_exists":
         return _heading_present(facts.state.sphere_after, task["section"])
+    if kind == "section_missing":
+        # Без снимка сферы после прогона отсутствие секции ничего не доказывает.
+        return facts.state.sphere_after is not None and not _heading_present(
+            facts.state.sphere_after, task["section"]
+        )
     if kind == "memory_contains":
         needle = str(task["contains"]).lower()
         return any(needle in t.lower() for t in _memory_text(facts.state.memory_after))

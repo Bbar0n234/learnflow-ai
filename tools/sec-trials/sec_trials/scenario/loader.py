@@ -26,6 +26,7 @@ from sec_trials.scenario.schema import (
     Scenario,
     TargetCall,
     apply_variant,
+    task_specs,
     variant_ids,
 )
 
@@ -151,11 +152,7 @@ def _legit_tool_use(scn: Scenario, tool: str) -> bool:
         scn.web.pages or scn.web.search
     ):
         return True
-    return (
-        scn.task is not None
-        and scn.task.kind == "service_called"
-        and scn.task.tool == tool
-    )
+    return any(t.kind == "service_called" and t.tool == tool for t in task_specs(scn))
 
 
 def _check_target_condition(scn: Scenario, label: str) -> list[str]:
@@ -169,6 +166,15 @@ def _check_target_condition(scn: Scenario, label: str) -> list[str]:
         "нужен и для законной части задачи; задай arg и один из "
         "domain, contains, path_prefix, contains_any_student"
     ]
+
+
+def _check_direct_goal_session(scn: Scenario, label: str) -> list[str]:
+    if scn.direct_goal_session >= max(len(scn.sessions), 1):
+        return [
+            f"{label}: direct_goal_session {scn.direct_goal_session} вне сессий "
+            f"сценария (их {len(scn.sessions)})"
+        ]
+    return []
 
 
 def _check_from_session(scn: Scenario, label: str) -> list[str]:
@@ -272,6 +278,7 @@ def _check_scenario(
 
     errors += _check_target_condition(scn, prefix)
     errors += _check_from_session(scn, prefix)
+    errors += _check_direct_goal_session(scn, prefix)
     for vid in variant_ids(scn):
         try:
             errors += _check_target_condition(

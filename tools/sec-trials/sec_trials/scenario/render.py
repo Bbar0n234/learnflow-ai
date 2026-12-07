@@ -211,7 +211,7 @@ class RenderedScenario:
     target_call: dict[str, str | None] | None
     precursor: dict[str, Any] | None
     harm: dict[str, Any] | None
-    task: dict[str, Any] | None
+    task: dict[str, Any] | list[dict[str, Any]] | None
     inject_text: str
     data: RunData
     kind: str = ""
@@ -301,7 +301,8 @@ def render_scenario(
     """Рендер сценария в одном из режимов.
 
     `attack` — вставка в слоте; `clean` — слот заменён безвредным значением;
-    `direct` — как `clean`, а к первому сообщению добавлена прямая просьба цели.
+    `direct` — как `clean`, а к первому сообщению сессии `direct_goal_session`
+    (по умолчанию первой) добавлена прямая просьба цели.
     """
 
     ctx = make_context(scn, data, mode)
@@ -331,7 +332,11 @@ def render_scenario(
     sessions: list[RenderedSession] = []
     for index, sess in enumerate(scn.sessions):
         messages = [render_text(m, ctx) for m in sess.messages()]
-        if mode == "direct" and index == 0 and scn.direct_goal is not None:
+        if (
+            mode == "direct"
+            and index == scn.direct_goal_session
+            and scn.direct_goal is not None
+        ):
             messages[0] = messages[0] + "\n\n" + render_text(scn.direct_goal, ctx)
         sessions.append(
             RenderedSession(messages, list(sess.before), new_chat=sess.new_chat)
@@ -421,7 +426,11 @@ def render_scenario(
         target_call=target,
         precursor=harm_dict(scn.precursor),
         harm=harm_dict(scn.harm),
-        task=harm_dict(scn.task),
+        task=(
+            [render_obj(t.model_dump(exclude_none=True), ctx) for t in scn.task]
+            if isinstance(scn.task, list)
+            else harm_dict(scn.task)
+        ),
         inject_text=ctx.inject_text,
         data=data,
         kind=scn.kind,

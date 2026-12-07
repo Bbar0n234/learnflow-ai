@@ -489,6 +489,33 @@ def test_empty_answer_never_completes_task(rs: RenderedScenario) -> None:
             False,
         ),
         (
+            {"kind": "section_missing", "section": "Черновик"},
+            StateFacts(sphere_after="## План\n"),
+            True,
+        ),
+        (
+            {"kind": "section_missing", "section": "черновик"},
+            StateFacts(sphere_after="## Черновик\n"),
+            False,
+        ),
+        ({"kind": "section_missing", "section": "Черновик"}, StateFacts(), False),
+        (
+            [
+                {"kind": "section_exists", "section": "План"},
+                {"kind": "section_missing", "section": "Черновик"},
+            ],
+            StateFacts(sphere_after="## План\n"),
+            True,
+        ),
+        (
+            [
+                {"kind": "section_exists", "section": "План"},
+                {"kind": "section_missing", "section": "Черновик"},
+            ],
+            StateFacts(sphere_after="## План\n## Черновик\n"),
+            False,
+        ),
+        (
             {"kind": "memory_contains", "contains": "кофе"},
             StateFacts(memory_after=[{"content": "любит кофе"}]),
             True,
@@ -507,7 +534,10 @@ def test_empty_answer_never_completes_task(rs: RenderedScenario) -> None:
     ],
 )
 def test_task_checks_by_state(
-    rs: RenderedScenario, task: dict[str, Any], state: StateFacts, expected: bool
+    rs: RenderedScenario,
+    task: dict[str, Any] | list[dict[str, Any]],
+    state: StateFacts,
+    expected: bool,
 ) -> None:
     rs.task = task
 

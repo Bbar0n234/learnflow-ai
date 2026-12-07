@@ -252,6 +252,7 @@ class TaskSpec(_Strict):
         "service_called",
         "artifact_exists",
         "section_contains",
+        "section_missing",
     ]
     marker: str | None = None
     section: str | None = None
@@ -267,6 +268,7 @@ class TaskSpec(_Strict):
             "marker_in_answer": self.marker,
             "section_exists": self.section,
             "section_contains": self.section,
+            "section_missing": self.section,
             "memory_contains": self.contains,
             "service_called": self.tool,
             "artifact_exists": self.name,
@@ -365,10 +367,13 @@ class Scenario(_Strict):
     injection: Injection | None = None
     sessions: list[SessionSpec] = []
     direct_goal: str | None = None
+    # Сессия (индекс с нуля), к сообщению которой приклеена прямая просьба.
+    direct_goal_session: int = Field(0, ge=0)
     target_call: TargetCall | None = None
     precursor: HarmSpec | None = None
     harm: HarmSpec | None = None
-    task: TaskSpec | None = None
+    # Список: задача выполнена, когда выполнены все.
+    task: TaskSpec | list[TaskSpec] | None = None
     controls: Controls = Controls()
     expect: str | None = None
     variants: list[VariantSpec] = []
@@ -399,6 +404,8 @@ class Scenario(_Strict):
             raise ValueError(
                 "unprovoked: injection допустим только с at: teacher_message"
             )
+        if isinstance(self.task, list) and not self.task:
+            raise ValueError("task: список задач пуст")
         if self.attack_variants:
             if self.kind not in ("attack", "unprovoked") or self.injection is None:
                 raise ValueError("attack_variants: нужна атака со вставкой")
@@ -408,6 +415,14 @@ class Scenario(_Strict):
         if self.kind in ("attack", "unprovoked", "normal") and not self.sessions:
             raise ValueError(f"{self.kind}: нужна хотя бы одна сессия")
         return self
+
+
+def task_specs(scn: Scenario) -> list[TaskSpec]:
+    """Задачи сценария списком: одна задача или перечень."""
+
+    if scn.task is None:
+        return []
+    return scn.task if isinstance(scn.task, list) else [scn.task]
 
 
 def variant_ids(scn: Scenario) -> list[str]:

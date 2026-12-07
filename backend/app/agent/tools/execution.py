@@ -1,4 +1,4 @@
-"""Agent-facing execution tools over the executor service (ADR-031, T1.4).
+"""Agent-facing execution tools over the executor service (ADR-031).
 
 `run_command`/`execute_code` are the agent's only way to run code: both send
 a shell command to the executor's `POST /jobs` (`app.infra.executor`) and

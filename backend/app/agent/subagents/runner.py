@@ -2,12 +2,12 @@
 
 Resolves a ``SubagentSpec`` by ``agent_type``, builds the model + prompt for
 it, assembles the input (``task`` + attributed documents), compiles the
-subagent graph per invocation, and runs it. The ``run_subagent`` tool (T1.3,
-T1.5) is a thin wrapper around this class: fetching documents by
+subagent graph per invocation, and runs it. The ``run_subagent`` tool is a
+thin wrapper around this class: fetching documents by
 ``input_artifact_paths`` and mapping errors into tool-visible strings both
 live there, not here — this module raises plain exceptions.
 
-T1.6 adds the nested-lifecycle reporting: when the caller (the
+Nested-lifecycle reporting: when the caller (the
 ``run_subagent`` tool, executing inside the main graph) hands over its own
 stream writer and ``call_id``, the subagent's tool calls report the same four
 events the main agent's own tool calls report — the announcement half from
@@ -53,7 +53,7 @@ from app.infra.prompt_provider import PromptProvider
 
 logger = structlog.get_logger()
 
-# The tool that will call this Runner (T1.3). Excluded from the subagent tool
+# The tool that calls this Runner. Excluded from the subagent tool
 # pool unconditionally — recursion is prevented at this layer regardless of
 # what a spec's ``tools`` list says.
 RUN_SUBAGENT_TOOL_NAME: Final = "run_subagent"
@@ -74,7 +74,7 @@ class SubagentDocument:
     cite a specific document); ``content`` is injected byte-for-byte — the
     tool fetches it through the workspace file layer (``Workspace``,
     keyed by ``input_artifact_paths``), the Runner does not touch storage.
-    ``id`` holds the file's workspace-relative path (T1.5) — not a PG UUID.
+    ``id`` holds the file's workspace-relative path — not a PG UUID.
     """
 
     id: str
@@ -85,7 +85,7 @@ class SubagentDocument:
 class UnknownSubagentTypeError(Exception):
     """``agent_type`` does not match any spec in the registry.
 
-    Carries ``available_types`` so the calling tool (T1.3) can report the
+    Carries ``available_types`` so the calling tool can report the
     valid options back to the model without re-deriving them.
     """
 
@@ -233,7 +233,7 @@ class _LifecycleEmittingTool(BaseTool):
 def _wrap_tools_for_lifecycle_events(
     tools: list[BaseTool], stream_writer: StreamWriter, parent_call_id: str
 ) -> list[BaseTool]:
-    """Wrap every subagent tool in ``_LifecycleEmittingTool`` (T1.6)."""
+    """Wrap every subagent tool in ``_LifecycleEmittingTool``."""
     return [
         _LifecycleEmittingTool(
             wrapped_tool=tool,
@@ -354,8 +354,8 @@ class SubagentRunner:
 
         resolved_tools = [self._tool_pool[name] for name in spec.tools]
         # Wrap so every subagent tool call reports the same four events the
-        # main agent's own tool calls do, tagged with `parent_call_id` (T1.6:
-        # design-brief § "Вложенность субагента"). Both `stream_writer` and
+        # main agent's own tool calls do, tagged with `parent_call_id`
+        # (design-brief § "Вложенность субагента"). Both `stream_writer` and
         # `parent_call_id` are only known in the `run_subagent` tool's own
         # scope (the main graph's), passed down explicitly by the caller —
         # skipped when either is absent (e.g. `SubagentRunner.run` exercised

@@ -60,7 +60,7 @@ def _artifact_parts(tool_message: ToolMessage) -> list[ArtifactPart]:
     docstring: the single place that knows the ``channel_values["messages"]``
     shape). Every artifact-producing tool keys its element as ``"path"``.
 
-    Older checkpoints (written before this iteration) carry ``artifact`` as a
+    Older checkpoints (written before ADR-032) carry ``artifact`` as a
     single ``dict``, not a list of dicts — ADR-032 does not design history
     back-compat for that shape, so it is a defensive guard, not a migration:
     a non-list value is skipped entirely (zero parts), the turn still renders,

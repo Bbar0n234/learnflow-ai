@@ -12,7 +12,7 @@ INVISIBLE_CHARS_SIGNAL = "invisible_chars"
 #   Cf (Format)      — zero-width space, soft hyphen, RTL/LTR override, BOM
 #   Co (Private Use) — PUA characters (U+E000–U+F8FF)
 #   Cn (Unassigned)  — unused codepoints, no legitimate text use
-_SUSPICIOUS_CATEGORIES = frozenset(("Cf", "Co", "Cn"))
+_INVISIBLE_CATEGORIES = frozenset(("Cf", "Co", "Cn"))
 
 # How many distinct codepoints a hit reports. The list travels into a SIEM
 # event's metadata, and what identifies a hit is *which* codepoints appeared,
@@ -24,7 +24,7 @@ _MAX_REPORTED_CODEPOINTS = 20
 def _is_invisible(char: str) -> bool:
     if ord(char) <= 127:
         return False
-    return unicodedata.category(char) in _SUSPICIOUS_CATEGORIES
+    return unicodedata.category(char) in _INVISIBLE_CATEGORIES
 
 
 def detect_invisible_chars(text: str) -> bool:

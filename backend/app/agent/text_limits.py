@@ -1,8 +1,8 @@
 """Shared truncation policy for stream payloads and history parts.
 
 One limit, one flag, reused everywhere a tool/args/result/task string reaches
-the wire (SSE token/updates/custom channels — T1.3–T1.5 — and the persisted
-``tool_call`` typed part — T1.7): design-brief § «Лимиты и параметры» requires
+the wire (SSE token/updates/custom channels and the persisted ``tool_call``
+typed part): design-brief § «Лимиты и параметры» requires
 truncation in both the SSE contract and the API, and a single helper keeps the
 two from drifting apart.
 """

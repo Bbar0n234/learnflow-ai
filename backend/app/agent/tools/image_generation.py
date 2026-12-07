@@ -1,4 +1,4 @@
-"""Agent-facing image-generation tool (ADR-032, T1.7 file-write migration).
+"""Agent-facing image-generation tool (ADR-032).
 
 `generate_image` calls the configured image model, then writes the result
 directly into `artifacts/` through the workspace file layer instead of the

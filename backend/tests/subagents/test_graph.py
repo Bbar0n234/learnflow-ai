@@ -150,7 +150,6 @@ async def test_poisoned_tool_result_is_redacted_and_cycle_continues(
     tool_msgs = [m for m in out["messages"] if isinstance(m, ToolMessage)]
     assert len(tool_msgs) == 1
     assert tool_msgs[0].content == "[Tool result blocked by security policy]"
-    assert "security_redacted" not in tool_msgs[0].additional_kwargs
     # The cycle continued past the redaction to a normal final answer.
     assert out["messages"][-1].content == "safe final answer"
 

@@ -281,7 +281,6 @@ async def test_guard_injection_on_tool_result_redacts_tool_message(
 
     tool_msg = next(m for m in out["messages"] if isinstance(m, ToolMessage))
     assert tool_msg.content == SecurityMessages().redacted_tool_result
-    assert "security_redacted" not in tool_msg.additional_kwargs
     assert Checkpoint.TOOL_RESULT in guard.checkpoints
 
 

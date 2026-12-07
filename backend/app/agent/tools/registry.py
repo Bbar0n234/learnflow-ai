@@ -1,10 +1,10 @@
-"""Single source of truth for the agent's built-in tool set (T1.8).
+"""Single source of truth for the agent's built-in tool set.
 
 `app.main`'s startup and `scripts/generate_tool_names_fixture.py` must never
 maintain their own, independently-edited lists of which tools the agent can
 be given — a fixture generated from a list parallel to the one `app.main`
 actually assembles would silently drift from what the graph receives at
-runtime (design-brief § "Реестр подписей инструментов"; plan T1.8).
+runtime (design-brief § "Реестр подписей инструментов").
 
 - `assemble_internal_tools` is what `app.main` calls to build the real
   `internal_tools` list, bound to runtime dependencies (a DB session

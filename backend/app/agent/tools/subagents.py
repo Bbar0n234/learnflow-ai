@@ -1,4 +1,4 @@
-"""``run_subagent`` tool — thin subagent-as-tool wrapper (feat-011, T1.3/T1.5).
+"""``run_subagent`` tool — thin subagent-as-tool wrapper.
 
 The tool itself does two things a `SubagentRunner` cannot do on its own:
 fetch referenced input documents (project-scoped, all-or-nothing) and
@@ -11,16 +11,16 @@ pattern as the Skills Index (`app.agent.tools.skills.scan_skills_index`):
 the model sees the available subagent types (`name: description`) at the
 point it picks this tool, not by inference or a separate lookup call.
 
-T1.6: this tool executes inside the main graph's own `ToolNode`, the one
+This tool executes inside the main graph's own `ToolNode`, the one
 place where a real stream writer and this call's own `call_id` are both
 available (`ToolRuntime.stream_writer`/`.tool_call_id`) — both are passed
 down to `SubagentRunner.run` so it can wrap the subagent's own tools and
 report their execution on the main stream, tagged with `parent_call_id`
 (design-brief § "Вложенность субагента").
 
-T1.5: input documents are addressed by workspace path (`input_artifact_paths`)
+Input documents are addressed by workspace path (`input_artifact_paths`)
 resolved through the file layer (`Workspace`), not by PG artifact UUID — the
-same identity shift `write_file`/`read_file` (T1.3) went through. The
+same identity `write_file`/`read_file` use. The
 subagent itself is not handed any file tools (design-brief § Инструменты
 агента: file access stays out of the v1 subagent tool pool).
 """

@@ -1,10 +1,10 @@
-"""Agent-facing file tools over the workspace file layer (ADR-032, T1.3).
+"""Agent-facing file tools over the workspace file layer (ADR-032).
 
 `read_file`/`write_file`/`list_files` are the agent's only direct filesystem
 surface: everything below goes through `Workspace` (`app/storage/workspace.py`),
 which owns path resolution against the two allowed roots (the caller's
 project workspace, rw, and the shared `/skills` library, ro) and the
-security log on a denied path. `create_artifact` (pre-T1.3) is gone — saving
+security log on a denied path. `create_artifact` is gone — saving
 a deliverable is now just `write_file` into `artifacts/`; whether a given
 write produced an artifact event is decided by path, not by which tool ran
 (design-brief § Контракты файловых инструментов).

@@ -30,7 +30,7 @@ and may log a broken one.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Literal
+from typing import Any, Literal
 
 from langchain_core.messages import BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool
@@ -53,6 +53,18 @@ SourceKind = Literal["search_results", "internal_data", "mcp_results"]
 def tool_origins(tools_by_name: Mapping[str, BaseTool]) -> dict[str, ToolOrigin | None]:
     """Origin stamp of each tool of the node, by name."""
     return {name: read_origin(tool) for name, tool in tools_by_name.items()}
+
+
+def teacher_channel(state: Any) -> list[str]:
+    """The state's ``teacher_messages`` channel; ``[]`` for a state without it."""
+    channel = (
+        state.get("teacher_messages")
+        if isinstance(state, dict)
+        else getattr(state, "teacher_messages", None)
+    )
+    if isinstance(channel, Sequence) and not isinstance(channel, str | bytes):
+        return [text for text in channel if isinstance(text, str)]
+    return []
 
 
 def merge_teacher_messages(
@@ -169,5 +181,6 @@ __all__ = [
     "guard_history",
     "merge_teacher_messages",
     "result_source",
+    "teacher_channel",
     "tool_origins",
 ]

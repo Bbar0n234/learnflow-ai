@@ -1,0 +1,229 @@
+"""Checking the calls of one batch before they run: the plan, the context, the waves.
+
+The tools node asks three things here and keeps only the running of tools:
+
+* :func:`plan_calls` — how each call of the batch is checked, if at all;
+* :func:`build_check_context` — what every check of the batch reads: the
+  teacher's words, the signal sources and the denials so far in the turn;
+* :func:`check_in_waves` — the checks themselves, wave after wave, with the
+  denial count carried from one wave to the next.
+
+A batch that cannot be split into single calls is refused whole by
+:func:`deny_batch`: the denial of each checked call is recorded by the guard,
+its unchecked neighbours get the same text.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+
+from langchain_core.messages import AIMessage, BaseMessage, ToolCall, ToolMessage
+from langchain_core.tools import BaseTool
+
+from app.agent.enforcement.denials import (
+    advance_denials,
+    count_consecutive_denials,
+    denial_message,
+    next_wave,
+)
+from app.agent.enforcement.policy import CallRoute, SecurityRuntime, ToolPolicy
+from app.agent.enforcement.sources import collect_signal_sources, guard_history
+from app.agent.security.content import render_call_content
+from app.agent.security.guard import SecurityGuard
+from app.agent.security.types import (
+    DECIDED_BY_FAIL_MODE,
+    Checkpoint,
+    Decision,
+    GuardHistory,
+    GuardResult,
+    SignalContext,
+    SignalSources,
+    ToolOrigin,
+)
+
+# ``agent.guard.degraded`` reason of a batch refused because it cannot be split.
+BATCH_UNSPLITTABLE = "batch_unsplittable"
+
+
+@dataclass(frozen=True)
+class PlannedCall:
+    """One call of the batch, its place in the model's order and its route."""
+
+    index: int
+    tool_call: ToolCall
+    route: CallRoute | None
+
+
+@dataclass(frozen=True)
+class CallCheckContext:
+    """What every check of one batch reads; the same for all its calls."""
+
+    history: GuardHistory
+    sources: SignalSources
+    consecutive_denials: int
+
+
+def batch_calls(history: Sequence[BaseMessage]) -> list[ToolCall] | None:
+    """The calls ``ToolNode`` would execute: those of the last ``AIMessage``.
+
+    ``None`` — there is no such message or it asks for nothing.
+    """
+    for message in reversed(history):
+        if isinstance(message, AIMessage):
+            return list(message.tool_calls) or None
+    return None
+
+
+def plan_calls(
+    tool_calls: Sequence[ToolCall],
+    *,
+    policy: ToolPolicy,
+    tools_by_name: Mapping[str, BaseTool],
+    origins: Mapping[str, ToolOrigin | None],
+    in_subagent: bool = False,
+) -> list[PlannedCall]:
+    """Route every call of the batch.
+
+    A call to a tool the node does not have is not checked: nothing runs,
+    ``ToolNode`` answers it with an error of its own.
+    """
+    planned: list[PlannedCall] = []
+    for index, tool_call in enumerate(tool_calls):
+        tool = tools_by_name.get(tool_call["name"])
+        route = (
+            None
+            if tool is None
+            else policy.route_call(
+                tool_call,
+                origin=origins.get(tool_call["name"]),
+                purpose=tool.description or "",
+                in_subagent=in_subagent,
+            )
+        )
+        planned.append(PlannedCall(index=index, tool_call=tool_call, route=route))
+    return planned
+
+
+def build_check_context(
+    messages: Sequence[BaseMessage],
+    *,
+    teacher_messages: Sequence[str],
+    policy: ToolPolicy,
+    origins: Mapping[str, ToolOrigin | None],
+    delegated_task: str | None = None,
+) -> CallCheckContext:
+    """The teacher's words, the sources and the denial count of the turn."""
+    return CallCheckContext(
+        history=guard_history(teacher_messages, delegated_task),
+        sources=collect_signal_sources(
+            messages,
+            teacher_messages=teacher_messages,
+            policy=policy,
+            origins=origins,
+        ),
+        consecutive_denials=count_consecutive_denials(messages),
+    )
+
+
+def _signal_context(
+    route: CallRoute, context: CallCheckContext, consecutive_denials: int
+) -> SignalContext:
+    return SignalContext(
+        call=route.call,
+        sources=context.sources,
+        consecutive_denials=consecutive_denials,
+    )
+
+
+async def _check(
+    guard: SecurityGuard,
+    route: CallRoute,
+    context: CallCheckContext,
+    consecutive_denials: int,
+) -> GuardResult:
+    return await guard.check(
+        render_call_content(route.call),
+        route.checkpoint,
+        history=context.history,
+        signal_context=_signal_context(route, context, consecutive_denials),
+    )
+
+
+async def check_in_waves(
+    planned: Sequence[PlannedCall],
+    *,
+    guard: SecurityGuard,
+    context: CallCheckContext,
+    limit: int | None,
+    on_decided: Callable[[PlannedCall, GuardResult], None],
+) -> None:
+    """Check the routed calls wave by wave, in the model's order.
+
+    A wave is as large as what is left to the limit; its calls are checked
+    together, each with the count as it stood when the wave began, and
+    ``on_decided`` hears each decision the moment it is made — so a passed
+    call starts running without waiting for its neighbours. The count moves
+    on by the wave's decisions in order before the next wave.
+    """
+    pending = [(p, p.route) for p in planned if p.route is not None]
+    consecutive = context.consecutive_denials
+
+    async def decide(call: PlannedCall, route: CallRoute, count: int) -> GuardResult:
+        result = await _check(guard, route, context, count)
+        on_decided(call, result)
+        return result
+
+    while pending:
+        wave, pending = next_wave(pending, consecutive, limit)
+        results = await asyncio.gather(
+            *(decide(call, route, consecutive) for call, route in wave)
+        )
+        consecutive = advance_denials(consecutive, (r.decision for r in results))
+
+
+async def deny_batch(
+    planned: Sequence[PlannedCall],
+    *,
+    security: SecurityRuntime,
+    context: CallCheckContext,
+) -> list[ToolMessage]:
+    """Refuse a batch that cannot be split, in the model's order.
+
+    Each checked call's denial is recorded by the guard (its checkpoint's
+    event, ``agent.guard.degraded`` and the input log line); an unchecked
+    neighbour gets the same text and no event of its own.
+    """
+    unchecked = GuardResult(
+        decision=Decision.BLOCK,
+        reason=security.messages.check_unavailable,
+        decided_by=DECIDED_BY_FAIL_MODE,
+        checkpoint=Checkpoint.TOOL_CALL_ARG,
+    )
+    denials: list[ToolMessage] = []
+    for call in planned:
+        result = unchecked
+        if call.route is not None:
+            result = await security.guard.deny_unchecked(
+                render_call_content(call.route.call),
+                call.route.checkpoint,
+                degraded_reason=BATCH_UNSPLITTABLE,
+                signal_context=_signal_context(
+                    call.route, context, context.consecutive_denials
+                ),
+            )
+        denials.append(denial_message(call.tool_call, result, security.messages))
+    return denials
+
+
+__all__ = [
+    "BATCH_UNSPLITTABLE",
+    "CallCheckContext",
+    "PlannedCall",
+    "batch_calls",
+    "build_check_context",
+    "check_in_waves",
+    "deny_batch",
+    "plan_calls",
+]

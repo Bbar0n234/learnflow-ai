@@ -25,6 +25,7 @@ from app.agent.enforcement.sources import (
     guard_history,
     merge_teacher_messages,
     result_source,
+    teacher_channel,
     tool_origins,
 )
 
@@ -51,5 +52,6 @@ __all__ = [
     "resolve_trust",
     "result_source",
     "stamp_origin",
+    "teacher_channel",
     "tool_origins",
 ]

@@ -41,6 +41,11 @@ from tests.agent.conftest import (
 )
 
 
+def _result_checks(guard: Any) -> list[Checkpoint]:
+    """The ``tool_result`` checks among everything the guard was asked."""
+    return [cp for cp in guard.checkpoints if cp is Checkpoint.TOOL_RESULT]
+
+
 def _thread_config() -> dict[str, Any]:
     return {"configurable": {"thread_id": str(uuid.uuid4())}}
 
@@ -311,9 +316,9 @@ async def test_a_tool_result_is_sent_to_the_classifier_exactly_once(
         context=agent_context,
     )
 
-    # One turn with one tool call spends exactly one checkpoint: the result it
-    # produced. The final answer carries no tool_calls, so it costs none.
-    assert guard.checkpoints == [Checkpoint.TOOL_RESULT]
+    # One turn with one tool call spends exactly one result check: the result
+    # it produced. The final answer carries no tool_calls, so it costs none.
+    assert _result_checks(guard) == [Checkpoint.TOOL_RESULT]
 
 
 @pytest.mark.unit
@@ -352,7 +357,7 @@ async def test_an_earlier_batch_is_not_re_checked_on_the_next_tool_iteration(
 
     # Two results produced, two results classified — not three.
     assert len([m for m in out["messages"] if isinstance(m, ToolMessage)]) == 2
-    assert guard.checkpoints == [Checkpoint.TOOL_RESULT, Checkpoint.TOOL_RESULT]
+    assert _result_checks(guard) == [Checkpoint.TOOL_RESULT, Checkpoint.TOOL_RESULT]
 
 
 @pytest.mark.unit
@@ -391,7 +396,7 @@ async def test_every_result_of_a_parallel_batch_is_classified_exactly_once(
         "echoed: one",
         "echoed: two",
     ]
-    assert guard.checkpoints == [Checkpoint.TOOL_RESULT, Checkpoint.TOOL_RESULT]
+    assert _result_checks(guard) == [Checkpoint.TOOL_RESULT, Checkpoint.TOOL_RESULT]
 
 
 @pytest.mark.unit

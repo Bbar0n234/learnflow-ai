@@ -220,7 +220,8 @@ class StubGuard:
 
     Tests the *reaction* of our code to a decision, not the quality of the
     decision, which is an eval concern. Matches ``SecurityGuard`` by duck
-    typing: ``check`` and ``deny_unchecked`` with the same signatures.
+    typing: ``check``, ``deny_unchecked`` and ``report_degraded`` with the
+    same signatures.
 
     ``responder(content, checkpoint, signal_context)`` answers selectively;
     returning ``None`` falls back to the fixed decision.
@@ -245,6 +246,8 @@ class StubGuard:
         self.call_records: list[dict[str, Any]] = []
         # One record per ``deny_unchecked`` call.
         self.denied_records: list[dict[str, Any]] = []
+        # One record per ``report_degraded`` call.
+        self.degraded_records: list[dict[str, Any]] = []
 
     async def check(
         self,
@@ -299,6 +302,23 @@ class StubGuard:
             checkpoint,
             decided_by=DECIDED_BY_FAIL_MODE,
             reason=SecurityMessages().check_unavailable,
+        )
+
+    def report_degraded(
+        self,
+        checkpoint: Checkpoint,
+        *,
+        reason: str,
+        decision: Decision,
+        signal_context: SignalContext | None = None,
+    ) -> None:
+        self.degraded_records.append(
+            {
+                "checkpoint": checkpoint,
+                "reason": reason,
+                "decision": decision,
+                "signal_context": signal_context,
+            }
         )
 
 

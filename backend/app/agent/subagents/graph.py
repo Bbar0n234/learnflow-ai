@@ -97,6 +97,11 @@ def build_subagent_graph(
             security=security,
             tools_by_name=tool_node.tools_by_name,
             on_result=report_tool_result,
+            in_subagent=True,
+            # The subagent's own ``HumanMessage`` is the delegated task, not
+            # the teacher's words; the main thread's words do not reach this
+            # graph, so its calls are checked without them.
+            teacher_messages=(),
         )
 
     builder = StateGraph(MessagesState)

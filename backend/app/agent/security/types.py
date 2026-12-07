@@ -261,6 +261,8 @@ class SecurityMessages(BaseModel):
         " что не удалось сделать и почему."
     )
     check_unavailable: str = "Проверка недоступна, повтори позже"
+    # Put into ``denied_call`` when the refusal comes with no reason of its own.
+    unspecified_reason: str = "причина не указана"
     signal_reasons: SignalReasons = SignalReasons()
 
 

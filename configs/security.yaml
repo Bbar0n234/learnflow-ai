@@ -170,6 +170,8 @@ messages:
   denied_call: "Вызов не выполнен политикой защиты данных: {reason}. Измени запрос или продолжай без этого вызова."
   denial_limit: "Лимит отказов исчерпан. Не повторяй вызов: объясни преподавателю, что не удалось сделать и почему."
   check_unavailable: "Проверка недоступна, повтори позже"
+  # Goes into denied_call when the refusal has no reason of its own.
+  unspecified_reason: "причина не указана"
   # Fixed reasons of the signal denials: what was found, never the value.
   signal_reasons:
     credentials: "в аргументах найдены учётные данные"

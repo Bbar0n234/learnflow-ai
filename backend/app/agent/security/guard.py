@@ -200,6 +200,27 @@ class SecurityGuard:
         )
         return result
 
+    def report_degraded(
+        self,
+        checkpoint: Checkpoint,
+        *,
+        reason: str,
+        decision: Decision,
+        signal_context: SignalContext | None = None,
+    ) -> None:
+        """Record a check that the tools node could not even put to the guard.
+
+        Decides nothing: the caller has already acted (``decision``), and the
+        guard writes ``agent.guard.degraded`` the way it writes its own, so
+        every security event keeps one writer.
+        """
+        result = GuardResult(
+            decision=decision,
+            decided_by=DECIDED_BY_FAIL_MODE,
+            checkpoint=checkpoint,
+        )
+        log_degraded(result, reason, signal_context, fail_mode=self._fail_mode)
+
     def _log_outbound(
         self, result: GuardResult, signal_context: SignalContext | None
     ) -> None:

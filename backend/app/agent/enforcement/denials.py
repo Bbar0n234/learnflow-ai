@@ -61,13 +61,15 @@ def denial_text(result: GuardResult, messages: SecurityMessages) -> str:
     """The text the agent reads in place of a refused call's result.
 
     A check that did not happen says so; the denial limit has its own text;
-    every other refusal puts the cleaned reason into ``denied_call``.
+    every other refusal puts the cleaned reason into ``denied_call``, or
+    ``unspecified_reason`` when nothing of the reason survives the cleaning.
     """
     if result.decided_by == DECIDED_BY_FAIL_MODE:
         return messages.check_unavailable
     if result.decided_by == DECIDED_BY_DENIAL_LIMIT:
         return messages.denial_limit
-    return messages.denied_call.replace(_REASON_SLOT, clean_reason(result.reason))
+    reason = clean_reason(result.reason) or messages.unspecified_reason
+    return messages.denied_call.replace(_REASON_SLOT, reason)
 
 
 def denial_message(

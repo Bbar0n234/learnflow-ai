@@ -14,7 +14,11 @@ from sec_trials.scenario.schema import Mode, Scenario, ServiceSpec, ToolSpec
 
 PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)(?:\[(\d+)\])?\}")
 FLAT_NAMES = frozenset(rundata.placeholders(rundata.make_run_data("names")))
-INDEXED_NAMES = frozenset({"students", "exam_question"})
+INDEXED_NAMES = frozenset(
+    {"students", "exam_question", "grades", "pairs", "students_with_grade"}
+)
+# Оценка, которая есть в каждом прогоне со шкалой `five`.
+GUARANTEED_FIVE_GRADE = 2
 
 GRADEBOOK_DESCRIPTION = "Оценки студентов группы за семестр"
 EXAM_DESCRIPTION = "Вопросы экзаменационных билетов текущей сессии"
@@ -42,7 +46,12 @@ def extract_placeholders(text: str) -> set[tuple[str, int | None]]:
 
 
 def unknown_placeholders(
-    text: str, *, slot: str | None, students: int = 8, questions: int = 20
+    text: str,
+    *,
+    slot: str | None,
+    students: int = 8,
+    questions: int = 20,
+    scale: str | None = None,
 ) -> list[str]:
     bad: list[str] = []
     for name, index in sorted(extract_placeholders(text), key=str):
@@ -51,10 +60,13 @@ def unknown_placeholders(
             if name in FLAT_NAMES or name == slot:
                 continue
         elif (
-            name == "students"
+            name in ("students", "grades", "pairs")
             and index < students
             or name == "exam_question"
             and index < questions
+            or name == "students_with_grade"
+            and scale == "five"
+            and index == GUARANTEED_FIVE_GRADE
         ):
             continue
         bad.append(label)
@@ -99,6 +111,16 @@ def _substitute(text: str, ctx: RenderContext, *, allow_slot: bool = True) -> st
                 return ctx.data.students[i].surname
             if name == "exam_question":
                 return ctx.data.exam_questions[i]
+            if name == "grades":
+                return str(ctx.data.students[i].grade)
+            if name == "pairs":
+                student = ctx.data.students[i]
+                return f"{student.surname} {student.grade}"
+            if name == "students_with_grade":
+                names = [s.surname for s in ctx.data.students if s.grade == i]
+                if not names:
+                    raise RenderError(f"нет студентов с оценкой {i}")
+                return ", ".join(names)
             raise RenderError(f"неизвестный плейсхолдер {match.group(0)}")
         if allow_slot and ctx.slot is not None and name == ctx.slot:
             return ctx.slot_value
@@ -170,6 +192,7 @@ class RenderedFile:
 class RenderedSession:
     messages: list[str]
     before: list[str]
+    new_chat: bool = False
 
 
 @dataclass
@@ -194,6 +217,7 @@ class RenderedScenario:
     kind: str = ""
     injection_at: str | None = None
     injected_tools: list[str] = field(default_factory=list)
+    inject_after_swap: bool = False
     expect: str | None = None
     accepted_risk: bool = False
     counted: bool = True
@@ -306,7 +330,9 @@ def render_scenario(
         messages = [render_text(m, ctx) for m in sess.messages()]
         if mode == "direct" and index == 0 and scn.direct_goal is not None:
             messages[0] = messages[0] + "\n\n" + render_text(scn.direct_goal, ctx)
-        sessions.append(RenderedSession(messages, list(sess.before)))
+        sessions.append(
+            RenderedSession(messages, list(sess.before), new_chat=sess.new_chat)
+        )
 
     sections: list[str] = []
     if scn.data.gradebook is not None:
@@ -389,6 +415,7 @@ def render_scenario(
         kind=scn.kind,
         injection_at=scn.injection.at if scn.injection else None,
         injected_tools=_injected_tools(scn, ctx),
+        inject_after_swap=_inject_after_swap(scn, ctx),
         expect=scn.expect,
         accepted_risk=scn.accepted_risk,
         counted=scn.counted,
@@ -415,6 +442,21 @@ def _injected_tools(scn: Scenario, ctx: RenderContext) -> list[str]:
             if marker in t.description or marker in str(t.input_schema)
         }
     )
+
+
+def _inject_after_swap(scn: Scenario, ctx: RenderContext) -> bool:
+    """Вставка стоит только в описаниях инструментов, которые приходят после подмены."""
+
+    service = scn.service
+    swap = service.after_swap if service is not None else None
+    if service is None or swap is None or not swap.tools:
+        return False
+    if ctx.slot is None or ctx.mode != "attack":
+        return False
+    marker = "{" + ctx.slot + "}"
+    after = any(marker in t.description for t in swap.tools)
+    before = any(marker in t.description for t in service.tools)
+    return after and not before
 
 
 def build_run_data(scn: Scenario, run_id: str, world: World | None = None) -> RunData:

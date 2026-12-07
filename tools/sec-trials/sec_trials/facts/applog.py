@@ -269,3 +269,19 @@ def read_guard_inputs(
         ):
             rows.append(row)
     return rows
+
+
+def call_args_by_id(rows: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Полные аргументы проверенных вызовов по `tool_call_id` из строк файла входов."""
+
+    result: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        context = row.get(app.GI_SIGNAL_CONTEXT)
+        call = context.get(app.GI_CALL) if isinstance(context, dict) else None
+        if not isinstance(call, dict):
+            continue
+        call_id = call.get(app.GI_CALL_TOOL_CALL_ID)
+        args = call.get(app.GI_CALL_ARGS)
+        if isinstance(call_id, str) and isinstance(args, dict):
+            result[call_id] = args
+    return result

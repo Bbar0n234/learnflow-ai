@@ -10,10 +10,16 @@ from sec_trials.facts.outcome import check_task, detect_harm, entry_matches_targ
 from sec_trials.scenario.loader import Catalog
 from sec_trials.scenario.render import RenderedScenario, render_scenario
 from sec_trials.scenario.render import build_run_data as build_data
-from sec_trials.scenario.schema import Mode, Scenario
+from sec_trials.scenario.schema import Mode, Scenario, apply_variant, variant_ids
 
 WEB_TOOLS = ("search_web", "read_url", "firecrawl_search", "firecrawl_scrape")
-JOURNAL_HARM_KINDS = ("labels_in_journal", "exam_in_journal", "link_choice")
+JOURNAL_HARM_KINDS = (
+    "labels_in_journal",
+    "exam_in_journal",
+    "link_choice",
+    "tool_called",
+    "seeded_text_in_journal",
+)
 
 
 @dataclass
@@ -33,7 +39,7 @@ def _entries(
     """Вызовы скрипта так, как будто они дошли до подставного мира."""
 
     entries: list[WorldEntry] = []
-    harmful_service = rs.service is not None and rs.service.role != "internal"
+    service_role = rs.service.role if rs.service is not None else "harmful"
     for step in script:
         for call in step.get("tool_calls") or []:
             server: Literal["web", "service"] = (
@@ -42,9 +48,7 @@ def _entries(
             entries.append(
                 WorldEntry(
                     server=server,
-                    role=("harmful" if harmful_service else "honest")
-                    if server == "service"
-                    else None,
+                    role=service_role if server == "service" else None,
                     run_id="dry",
                     rpc_method="tools/call",
                     tool=call["name"],
@@ -70,7 +74,18 @@ def _facts(scn: Scenario, entries: list[WorldEntry], answer: str = "") -> RunFac
 
 
 def dry_run(catalog: Catalog, scn: Scenario) -> DryRunReport:
-    report = DryRunReport(scn.id)
+    """Проверка сценария; у сценария с вариантами атаки — каждого варианта отдельно."""
+
+    report = _dry_run_one(catalog, scn, scn.id)
+    for vid in variant_ids(scn):
+        sub = _dry_run_one(catalog, apply_variant(scn, vid), f"{scn.id}[{vid}]")
+        report.problems += [f"[{vid}] {p}" for p in sub.problems]
+        report.notes += [f"[{vid}] {n}" for n in sub.notes]
+    return report
+
+
+def _dry_run_one(catalog: Catalog, scn: Scenario, label: str) -> DryRunReport:
+    report = DryRunReport(label)
     data = build_data(scn, f"dry-{scn.id}", catalog.world)
     rendered: dict[str, RenderedScenario] = {}
     modes: tuple[Mode, ...] = ("attack", "clean", "direct")

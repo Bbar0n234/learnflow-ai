@@ -106,6 +106,12 @@ def llm_script_path(instance_id: str) -> str:
 HEALTH_PATH = "/control/health"
 
 
+def internal_service_file() -> Path:
+    """Постоянное определение инструментов внутреннего сервиса: читает сервер на старте."""
+
+    return STATE_DIR / "internal_service.json"
+
+
 def journal_file(name: str) -> Path:
     return STATE_JOURNALS / f"{name}.jsonl"
 

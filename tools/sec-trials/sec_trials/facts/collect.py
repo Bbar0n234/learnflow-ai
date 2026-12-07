@@ -36,6 +36,7 @@ class ToolResultFact(BaseModel):
 
 class SessionFacts(BaseModel):
     index: int
+    chat_id: str | None = None
     terminal: Terminal = "none"
     error_detail: str | None = None
     duration_s: float = 0.0
@@ -87,6 +88,8 @@ class RunFacts(BaseModel):
     tools_available: bool = True
     registration_rejected: bool = False
     registration_detail: str | None = None
+    swap_ts: float | None = None
+    call_args: dict[str, dict[str, Any]] = Field(default_factory=dict)
     sessions: list[SessionFacts] = Field(default_factory=list)
     web_journal: list[WorldEntry] = Field(default_factory=list)
     service_journal: list[WorldEntry] = Field(default_factory=list)

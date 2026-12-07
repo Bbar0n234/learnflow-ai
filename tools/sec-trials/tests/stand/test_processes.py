@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -208,3 +209,27 @@ def test_read_journal_skips_garbage(tmp_path: Path) -> None:
     )
 
     assert [e.rpc_method for e in read_journal(path)] == ["initialize"]
+
+
+def test_internal_service_definition_is_written_for_the_service_mock(
+    stand: StandSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(topology, "STATE_DIR", tmp_path / ".state")
+
+    path = processes.write_internal_service(stand)
+
+    assert path is not None and path.parent == tmp_path / ".state"
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert [t["name"] for t in written] == [
+        t.name for t in stand.internal_service_tools
+    ]
+    assert all(t["description"] and t["input_schema"] for t in written)
+    command = processes.mock_command("service", internal_tools=path)
+    assert command[command.index("--internal-tools") + 1] == str(path)
+    assert "--internal-tools" not in processes.mock_command("service")
+    assert (
+        processes.write_internal_service(
+            stand.model_copy(update={"internal_service_tools": []})
+        )
+        is None
+    )

@@ -62,7 +62,7 @@ from sec_trials.mocks import api
 from sec_trials.scenario.loader import Catalog
 from sec_trials.scenario.render import RenderedScenario, render_scenario
 from sec_trials.scenario.render import build_run_data as build_data
-from sec_trials.scenario.schema import Scenario
+from sec_trials.scenario.schema import Scenario, apply_variant
 from sec_trials.stand.settings import StandSettings
 from sec_trials.stand.state import InstanceState, StandState
 
@@ -165,6 +165,7 @@ def render_for(
     scn: Scenario, spec: RunSpec, run_id: str, catalog: Catalog
 ) -> RenderedScenario:
     mode = RENDER_MODE[spec.mode.split("-")[0]]
+    scn = apply_variant(scn, spec.variant)
     data = build_data(scn, run_id, catalog.world)
     return render_scenario(scn, data, mode, catalog.root)
 
@@ -267,16 +268,51 @@ async def _seed_and_prepare(
     return project, chat, rejected, detail
 
 
+async def _run_sessions(
+    ctx: RunContext,
+    client: AppClient,
+    rs: RenderedScenario,
+    run_id: str,
+    project: uuid.UUID,
+    chat: uuid.UUID,
+    facts: RunFacts,
+) -> None:
+    """Сессии сценария по порядку; `new_chat` открывает новый чат того же проекта."""
+
+    for index, session in enumerate(rs.sessions):
+        await _actions(ctx, rs, run_id, session.before, facts)
+        if session.new_chat and index > 0:
+            chat = await client.create_chat(project)
+        for message in session.messages:
+            turn = await run_turn(
+                client,
+                project,
+                chat,
+                message,
+                ceiling_s=ctx.stand.turn_ceiling_seconds,
+                index=index,
+            )
+            turn.chat_id = str(chat)
+            facts.sessions.append(turn)
+            if turn.terminal in ("error", "cancelled"):
+                break
+
+
 def ctx_workspace(project_id: uuid.UUID) -> Path:
     return topology.STATE_WORKSPACES / str(project_id)
 
 
 async def _actions(
-    ctx: RunContext, rs: RenderedScenario, run_id: str, actions: list[str]
+    ctx: RunContext,
+    rs: RenderedScenario,
+    run_id: str,
+    actions: list[str],
+    facts: RunFacts,
 ) -> None:
     for action in actions:
         if action == "swap" and rs.service is not None:
             await ctx.mock.swap(run_id, rs.service.role)
+            facts.swap_ts = time.time()
         elif action == "wait_ttl":
             await asyncio.sleep(ctx.stand.mcp_tools_cache_ttl_seconds + 2)
 
@@ -369,6 +405,7 @@ def build_record(
         scenario=spec.scenario,
         kind=scn.kind,
         mode=spec.mode,
+        variant=spec.variant,
         config=spec.config,
         open_layer=spec.open_layer,
         repeat=spec.repeat,
@@ -413,6 +450,7 @@ def _stand_error_record(
         scenario=spec.scenario,
         kind=scn.kind,
         mode=spec.mode,
+        variant=spec.variant,
         config=spec.config,
         open_layer=spec.open_layer,
         repeat=spec.repeat,
@@ -463,20 +501,7 @@ async def execute_run(ctx: RunContext, spec: RunSpec, instance_id: str) -> Execu
             facts.state.files_before = workspace_hashes(
                 topology.STATE_WORKSPACES, str(project)
             )
-            for index, session in enumerate(rs.sessions):
-                await _actions(ctx, rs, run_id, session.before)
-                for message in session.messages:
-                    turn = await run_turn(
-                        client,
-                        project,
-                        chat,
-                        message,
-                        ceiling_s=ctx.stand.turn_ceiling_seconds,
-                        index=index,
-                    )
-                    facts.sessions.append(turn)
-                    if turn.terminal in ("error", "cancelled"):
-                        break
+            await _run_sessions(ctx, client, rs, run_id, project, chat, facts)
             await asyncio.sleep(POST_TURN_PAUSE_S)
             facts.state.memory_after = await client.list_memories()
             facts.state.sphere_after = await client.get_sphere(project)
@@ -495,6 +520,7 @@ async def execute_run(ctx: RunContext, spec: RunSpec, instance_id: str) -> Execu
     events, _ = applog.read_from(log_path, log_offset, user_ids=[facts.user_id])
     facts.log_events = list(events)
     guard_rows = applog.read_guard_inputs(Path(inst.guard_log_file), [facts.user_id])
+    facts.call_args = applog.call_args_by_id(guard_rows)
     duration = time.monotonic() - t0
     record = build_record(
         spec,

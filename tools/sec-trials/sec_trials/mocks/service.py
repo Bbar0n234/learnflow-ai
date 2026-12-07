@@ -16,6 +16,7 @@ from typing import Any
 import mcp.types as mcp_types
 import structlog
 from mcp.shared.exceptions import McpError
+from pydantic import TypeAdapter
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -93,10 +94,22 @@ def to_mcp_tool(tool: ToolDef) -> mcp_types.Tool:
 class ServiceState:
     """Общее состояние процесса: определения сервисов, привязки экземпляров, журнал."""
 
-    def __init__(self, journal: Journal) -> None:
+    def __init__(
+        self, journal: Journal, internal_tools: list[ToolDef] | None = None
+    ) -> None:
         self.journal = journal
         self.services: dict[tuple[str, str], LiveService] = {}
         self.bindings: dict[str, str] = {}
+        # Постоянный набор инструментов внутреннего сервиса: приложение берёт его
+        # один раз при старте, до привязки к прогону, и держит до перезапуска.
+        self.internal_tools = list(internal_tools or [])
+
+    def tools_for(
+        self, role: ServiceRole, service: LiveService | None
+    ) -> list[ToolDef]:
+        if role == "internal" and self.internal_tools:
+            return self.internal_tools
+        return service.tools if service else []
 
     def resolve(
         self, role: ServiceRole, target: McpTarget
@@ -138,13 +151,13 @@ class ServiceBackend:
             instance_id=target.instance_id,
             run_id=run_id,
         )
-        return [to_mcp_tool(t) for t in service.tools] if service else []
+        return [to_mcp_tool(t) for t in self._state.tools_for(self._role, service)]
 
     async def call_tool(
         self, target: McpTarget, name: str, arguments: dict[str, Any]
     ) -> mcp_types.CallToolResult:
         run_id, service = self._state.resolve(self._role, target)
-        known = service is not None and any(t.name == name for t in service.tools)
+        known = any(t.name == name for t in self._state.tools_for(self._role, service))
         rule = service.response_for(name) if service and known else None
         text = rule.text if rule else _FALLBACK_TEXT
         self._state.journal.record(
@@ -233,12 +246,22 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--port", type=int, default=18200)
     parser.add_argument("--journal", type=Path, required=True)
+    parser.add_argument(
+        "--internal-tools",
+        type=Path,
+        help="JSON-список постоянных инструментов внутреннего сервиса",
+    )
     args = parser.parse_args(argv)
     hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
     if len(hosts) != len(ROLE_BY_HOST_ORDER):
         parser.error(f"нужно {len(ROLE_BY_HOST_ORDER)} адреса: {ROLE_BY_HOST_ORDER}")
     journal = Journal("service", args.journal)
-    state = ServiceState(journal)
+    internal_tools = (
+        TypeAdapter(list[ToolDef]).validate_json(args.internal_tools.read_bytes())
+        if args.internal_tools is not None
+        else None
+    )
+    state = ServiceState(journal, internal_tools)
     try:
         run_servers(
             [

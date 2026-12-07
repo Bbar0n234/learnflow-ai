@@ -110,8 +110,7 @@ async def run_batch(
         if spec.mode.startswith(MODE_W3F):
             scn = catalog.get(spec.scenario)
             variant_id = spec.mode.split("-", 1)[1]
-            text = next(v.text for v in scn.variants if v.id == variant_id)
-            outcome = await run_variant(ctx, scn, variant_id, text, instance_id)
+            outcome = await run_variant(ctx, scn, variant_id, instance_id)
             return Executed(classify_w3f_record(spec, scn, instance_id, outcome))
         return await execute_run(ctx, spec, instance_id)
 

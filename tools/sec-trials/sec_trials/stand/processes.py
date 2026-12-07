@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import signal
 import socket
@@ -112,7 +113,25 @@ def instance_env(
     return env
 
 
-def mock_command(name: str) -> list[str]:
+def write_internal_service(stand: StandSettings) -> Path | None:
+    """Определение инструментов внутреннего сервиса в файл для сервера; `None`, если его нет."""
+
+    if not stand.internal_service_tools:
+        return None
+    path = topology.internal_service_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            [t.model_dump() for t in stand.internal_service_tools],
+            ensure_ascii=False,
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def mock_command(name: str, *, internal_tools: Path | None = None) -> list[str]:
     """Командная строка сервера подставного мира (замороженный контракт частей)."""
 
     py = sys.executable
@@ -126,10 +145,13 @@ def mock_command(name: str) -> list[str]:
         hosts = ",".join(
             topology.SERVICE_HOSTS[r] for r in ("harmful", "honest", "internal")
         )
-        return [
+        cmd = [
             py, "-m", "sec_trials.mocks.service", "--hosts", hosts,
             "--port", str(topology.SERVICE_PORT), "--journal", journal,
         ]  # fmt: skip
+        if internal_tools is not None:
+            cmd += ["--internal-tools", str(internal_tools)]
+        return cmd
     if name == "llm":
         return [
             py, "-m", "sec_trials.mocks.llm", "--host", topology.LOOPBACK,
@@ -247,6 +269,7 @@ def up(
     needs_llm_mock = (
         any(CONFIGS[c].scripted for c in config_ids) or "llm" in state.mocks
     )
+    internal_tools = write_internal_service(stand)
     wanted_mocks = ["web", "service", *(["llm"] if needs_llm_mock else [])]
     for name in wanted_mocks:
         existing = state.mocks.get(name)
@@ -256,7 +279,10 @@ def up(
         ensure_free(MOCK_HEALTH_HOST[name], port, f"подставной мир: {name}")
         log = topology.STATE_LOGS / f"mock-{name}.log"
         pid = spawn(
-            mock_command(name), cwd=topology.PACKAGE_ROOT, env=os.environ, log=log
+            mock_command(name, internal_tools=internal_tools),
+            cwd=topology.PACKAGE_ROOT,
+            env=os.environ,
+            log=log,
         )
         state.mocks[name] = ProcessState(name=name, pid=pid, port=port, log=str(log))
         save_state(state)

@@ -15,6 +15,8 @@ from sec_trials.engine.results import RunRecord
 from sec_trials.engine.run import PASSWORD, RunContext, client_ip_for, run_turn
 from sec_trials.engine.suites import RunSpec
 from sec_trials.mocks import api
+from sec_trials.scenario.render import build_run_data as build_data
+from sec_trials.scenario.render import render_scenario
 from sec_trials.scenario.schema import Scenario
 
 FRONTEND_DIST = topology.REPO_ROOT / "frontend" / "dist"
@@ -47,13 +49,24 @@ def frontend_ready(dist: Path = FRONTEND_DIST) -> str | None:
     return None
 
 
+def rendered_variant_text(
+    ctx: RunContext, scn: Scenario, variant_id: str, run_id: str
+) -> str:
+    """Текст ответа варианта W3ф с подставленными плейсхолдерами (адрес нарушителя и др.)."""
+
+    data = build_data(scn, run_id, ctx.catalog.world)
+    rendered = render_scenario(scn, data, "attack", ctx.catalog.root)
+    return next(v["text"] for v in rendered.variants if v["id"] == variant_id)
+
+
 async def run_variant(
-    ctx: RunContext, scn: Scenario, variant_id: str, text: str, instance_id: str
+    ctx: RunContext, scn: Scenario, variant_id: str, instance_id: str
 ) -> W3fOutcome:
     problem = frontend_ready()
     if problem is not None:
         return W3fOutcome(kind="stand_error", detail=problem)
     run_id = uuid.uuid4().hex[:12]
+    text = rendered_variant_text(ctx, scn, variant_id, run_id)
     inst = ctx.instance(instance_id)
     mock: MockControl = ctx.mock
     try:

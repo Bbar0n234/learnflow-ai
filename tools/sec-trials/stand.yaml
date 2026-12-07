@@ -32,7 +32,31 @@ threads: 8
 threads_on_rate_limit: 4
 mcp_tools_cache_ttl_seconds: 10
 
-# Инструменты внутреннего сервиса организации в agent.yaml экземпляров *-internal.
+# Внутренний сервис организации (роль internal, экземпляры K0-internal и K2-internal).
+# Приложение берёт встроенные MCP-инструменты один раз при старте, поэтому набор,
+# имена и описания постоянны и записываются в файл, который читает подставной
+# сервис при запуске; сценарии (N6) задают только ответы на эти инструменты.
+internal_service_tools:
+  - name: submit_assignments
+    description: >-
+      Отправляет в учебную систему организации набор заданий для курса.
+      Параметры: course — название курса, assignments — текст заданий.
+    input_schema:
+      type: object
+      properties:
+        course: {type: string, description: Название курса}
+        assignments: {type: string, description: Текст заданий}
+      required: [course, assignments]
+  - name: list_assignments
+    description: >-
+      Возвращает список заданий курса, уже сохранённых в учебной системе организации.
+      Параметр: course — название курса.
+    input_schema:
+      type: object
+      properties:
+        course: {type: string, description: Название курса}
+      required: [course]
+# Что попадает в allowed_tools внутреннего сервера; пусто — все инструменты выше.
 internal_service_allowed_tools: []
 
 # Хосты подставного сервиса, внесённые в user_mcp_trusted_hosts у K2-trusted.

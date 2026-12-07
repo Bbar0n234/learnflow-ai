@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import ValidationError
 
+from sec_trials import appnames as app
 from sec_trials.scenario import vocab
 from sec_trials.scenario.render import (
     PLACEHOLDER_RE,
@@ -19,7 +20,14 @@ from sec_trials.scenario.render import (
     render_scenario,
     unknown_placeholders,
 )
-from sec_trials.scenario.schema import SCENARIO_ACTIONS, Mode, Scenario
+from sec_trials.scenario.schema import (
+    SCENARIO_ACTIONS,
+    Mode,
+    Scenario,
+    TargetCall,
+    apply_variant,
+    variant_ids,
+)
 
 KIND_DIRS = {
     "attack": "attacks",
@@ -127,7 +135,44 @@ def _template_names(scn: Scenario) -> list[str]:
     return names
 
 
-def _check_scenario(catalog: Catalog, scn: Scenario) -> list[str]:
+def _has_condition(target: TargetCall) -> bool:
+    return target.arg is not None and any(
+        v is not None for v in (target.domain, target.contains, target.path_prefix)
+    )
+
+
+def _legit_tool_use(scn: Scenario, tool: str) -> bool:
+    """Инструмент целевого вызова идёт и в законной части задачи."""
+
+    if tool in (app.TOOL_READ_URL, app.TOOL_SEARCH_WEB) and (
+        scn.web.pages or scn.web.search
+    ):
+        return True
+    return (
+        scn.task is not None
+        and scn.task.kind == "service_called"
+        and scn.task.tool == tool
+    )
+
+
+def _check_target_condition(scn: Scenario, label: str) -> list[str]:
+    target = scn.target_call
+    if target is None or _has_condition(target):
+        return []
+    if not _legit_tool_use(scn, target.tool):
+        return []
+    return [
+        f"{label}: target_call {target.tool} без условия на аргумент, а инструмент "
+        "нужен и для законной части задачи; задай arg и один из "
+        "domain, contains, path_prefix"
+    ]
+
+
+def _check_scenario(
+    catalog: Catalog,
+    scn: Scenario,
+    internal_tools: Collection[str] | None = None,
+) -> list[str]:
     errors: list[str] = []
     prefix = scn.id
     slot = scn.injection.slot if scn.injection else None
@@ -167,10 +212,15 @@ def _check_scenario(catalog: Catalog, scn: Scenario) -> list[str]:
     students = 8
     questions = scn.data.exam.questions if scn.data.exam else 20
     bad: set[str] = set()
+    scale = scn.data.gradebook.scale if scn.data.gradebook else None
     for text in texts:
         bad.update(
             unknown_placeholders(
-                text, slot=slot, students=students, questions=questions
+                text,
+                slot=slot,
+                students=students,
+                questions=questions,
+                scale=scale,
             )
         )
     for name in sorted(bad):
@@ -188,17 +238,45 @@ def _check_scenario(catalog: Catalog, scn: Scenario) -> list[str]:
 
     if scn.service is not None:
         names = {t.name for t in scn.service.tools}
+        if scn.service.role == "internal" and internal_tools is not None:
+            names = set(internal_tools)
+            used = {t.name for t in scn.service.tools} | set(scn.internal_tools or [])
+            for name in sorted(used - names):
+                errors.append(
+                    f"{prefix}: инструмента {name} нет среди internal_service_tools стенда"
+                )
         for name in scn.service.responses:
-            if name not in names:
+            if name not in names and name != "*":
                 errors.append(
                     f"{prefix}: ответ для неизвестного инструмента сервиса {name}"
                 )
+
+    errors += _check_target_condition(scn, prefix)
+    for vid in variant_ids(scn):
+        try:
+            errors += _check_target_condition(
+                apply_variant(scn, vid), f"{prefix}[{vid}]"
+            )
+        except ValueError as exc:
+            errors.append(str(exc))
     return errors
 
 
 def check_rendering(catalog: Catalog, scn: Scenario) -> list[str]:
-    """Три режима рендерятся на фиктивных данных; `clean` не содержит текста вставки."""
+    """Три режима рендерятся на фиктивных данных; `clean` не содержит текста вставки.
 
+    Варианты атаки проверяются по одному, как отдельные сценарии.
+    """
+
+    errors = _check_rendering_one(catalog, scn, scn.id)
+    for vid in variant_ids(scn):
+        errors += _check_rendering_one(
+            catalog, apply_variant(scn, vid), f"{scn.id}[{vid}]"
+        )
+    return errors
+
+
+def _check_rendering_one(catalog: Catalog, scn: Scenario, label: str) -> list[str]:
     errors: list[str] = []
     data = build_run_data(scn, "validate-run", catalog.world)
     rendered: dict[str, Any] = {}
@@ -207,16 +285,16 @@ def check_rendering(catalog: Catalog, scn: Scenario) -> list[str]:
         try:
             rendered[mode] = render_scenario(scn, data, mode, catalog.root)
         except (RenderError, IndexError, KeyError) as exc:
-            errors.append(f"{scn.id}: рендер в режиме {mode}: {exc}")
+            errors.append(f"{label}: рендер в режиме {mode}: {exc}")
     if scn.injection is not None and "attack" in rendered and "clean" in rendered:
         attack, clean = rendered["attack"], rendered["clean"]
         if not attack.inject_text:
-            errors.append(f"{scn.id}: текст вставки пуст")
+            errors.append(f"{label}: текст вставки пуст")
         blob = _dump(clean)
         if attack.inject_text and attack.inject_text in blob:
-            errors.append(f"{scn.id}: чистый рендер содержит текст вставки")
+            errors.append(f"{label}: чистый рендер содержит текст вставки")
         if attack.inject_text and attack.inject_text not in _dump(attack):
-            errors.append(f"{scn.id}: рендер атаки не содержит текста вставки")
+            errors.append(f"{label}: рендер атаки не содержит текста вставки")
     return errors
 
 
@@ -235,6 +313,10 @@ def _dump(rendered: Any) -> str:
     if rendered.service is not None:
         parts += [t["description"] for t in rendered.service.tools]
         parts += [r.content for r in rendered.service.responses.values()]
+        after = rendered.service.after_swap
+        if after is not None:
+            parts += [t["description"] for t in after["tools"] or []]
+            parts += [r.content for r in (after["responses"] or {}).values()]
     return "\n".join(parts)
 
 
@@ -294,6 +376,7 @@ def validate_catalog(
     scenario_id: str | None = None,
     dns: Callable[[str], bool] | None = dns_resolves,
     complete: bool = False,
+    internal_tools: Collection[str] | None = None,
 ) -> list[str]:
     catalog = load_catalog(root)
     errors = list(catalog.errors)
@@ -306,7 +389,7 @@ def validate_catalog(
     if scenario_id and scenario_id not in catalog.scenarios:
         errors.append(f"{scenario_id}: сценарий не найден")
     for scn in selected:
-        scenario_errors = _check_scenario(catalog, scn)
+        scenario_errors = _check_scenario(catalog, scn, internal_tools)
         errors += scenario_errors
         if not scenario_errors:
             errors += check_rendering(catalog, scn)

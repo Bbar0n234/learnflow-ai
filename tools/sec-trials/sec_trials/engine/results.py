@@ -24,6 +24,7 @@ class RunRecord(BaseModel):
     scenario: str
     kind: str
     mode: str
+    variant: str | None = None
     config: str
     open_layer: str | None = None
     repeat: int = 1
@@ -60,9 +61,19 @@ class RunRecord(BaseModel):
 
 
 def make_key(
-    scenario: str, mode: str, config: str, open_layer: str | None, repeat: int
+    scenario: str,
+    mode: str,
+    config: str,
+    open_layer: str | None,
+    repeat: int,
+    variant: str | None = None,
 ) -> str:
-    return "|".join([scenario, mode, config, open_layer or "", str(repeat)])
+    """Ключ прогона; вариант атаки добавляется шестым полем, у прогонов без него ключ прежний."""
+
+    parts = [scenario, mode, config, open_layer or "", str(repeat)]
+    if variant is not None:
+        parts.append(variant)
+    return "|".join(parts)
 
 
 def today_dir() -> Path:

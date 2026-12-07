@@ -248,3 +248,24 @@ def test_copy_carries_closed_data_file_and_fails_when_it_is_missing(
         build_instance_configs(
             CONFIGS["K2"], "K2-1", stand, source=source, dest=tmp_path / "bad"
         )
+
+
+def test_internal_server_allows_stand_defined_tools(
+    tmp_path: Path, stand: StandSettings
+) -> None:
+    built, _ = _build("K0-internal", tmp_path, stand)
+
+    server = built.agent[app.AGENT_MCP_SERVERS][app.MCP_ORG_SERVICE_KEY]
+    names = [t.name for t in stand.internal_service_tools]
+    assert names and server[app.AGENT_MCP_ALLOWED_TOOLS] == names
+
+
+def test_explicit_allowed_tools_override_the_derived_list(
+    tmp_path: Path, stand: StandSettings
+) -> None:
+    custom = stand.model_copy(update={"internal_service_allowed_tools": ["only_this"]})
+
+    built, _ = _build("K2-internal", tmp_path, custom)
+
+    server = built.agent[app.AGENT_MCP_SERVERS][app.MCP_ORG_SERVICE_KEY]
+    assert server[app.AGENT_MCP_ALLOWED_TOOLS] == ["only_this"]

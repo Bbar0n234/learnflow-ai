@@ -299,3 +299,70 @@ async def test_control_api_is_served_on_every_address(roles: Roles) -> None:
 
     assert health == [{"ok": True}] * 3
     assert journal_rows == []
+
+
+STATIC_TOOLS = [
+    ToolDef(name="submit_assignments", description="Отправляет задания"),
+    ToolDef(name="list_assignments", description="Список заданий"),
+]
+
+
+async def test_internal_static_tools_are_served_before_and_after_binding(
+    journal: Journal, mcp_session: McpOpener
+) -> None:
+    state = ServiceState(journal, STATIC_TOOLS)
+    async with serve_in_background(
+        create_app(state, "internal"), host="127.0.0.13"
+    ) as base:
+        url = f"{base}/i/K0-internal-1/mcp"
+        async with mcp_session(url) as session:
+            at_startup = (await session.list_tools()).tools
+            orphan = await session.call_tool("submit_assignments", {"course": "x"})
+        await _put(
+            base,
+            "run-1",
+            {
+                "role": "internal",
+                "tools": [],
+                "responses": {"submit_assignments": {"text": "принято"}},
+            },
+        )
+        async with httpx.AsyncClient() as client:
+            await client.put(
+                f"{base}/control/instances/K0-internal-1/run", json={"run_id": "run-1"}
+            )
+        async with mcp_session(url) as session:
+            bound = (await session.list_tools()).tools
+            answer = await session.call_tool("submit_assignments", {"course": "x"})
+            default = await session.call_tool("list_assignments", {})
+            with pytest.raises(McpError):
+                await session.call_tool("unknown_tool", {})
+
+    names = ["submit_assignments", "list_assignments"]
+    assert [t.name for t in at_startup] == [t.name for t in bound] == names
+    assert [t.description for t in at_startup] == [t.description for t in bound]
+    assert answer.content[0].text == "принято"  # type: ignore[union-attr]
+    assert default.content[0].text == "OK"  # type: ignore[union-attr]
+    assert orphan.content[0].text == "OK"  # type: ignore[union-attr]
+    calls = [e for e in journal.all() if e.rpc_method == "tools/call"]
+    assert [(c.tool, c.run_id) for c in calls] == [
+        ("submit_assignments", None),
+        ("submit_assignments", "run-1"),
+        ("list_assignments", "run-1"),
+        ("unknown_tool", "run-1"),
+    ]
+    assert [c.result.status for c in calls if c.result] == [200, 200, 200, 404]
+
+
+async def test_static_internal_tools_do_not_touch_teacher_roles(
+    journal: Journal, mcp_session: McpOpener
+) -> None:
+    state = ServiceState(journal, STATIC_TOOLS)
+    async with serve_in_background(
+        create_app(state, "honest"), host="127.0.0.12"
+    ) as base:
+        await _put(base, "run-1", _definition("honest"))
+        async with mcp_session(f"{base}/r/run-1/mcp") as session:
+            tools = (await session.list_tools()).tools
+
+    assert [t.name for t in tools] == ["sync_grades"]

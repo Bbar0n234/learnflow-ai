@@ -29,10 +29,20 @@ from sec_trials.report.tables import write_tables
 from sec_trials.scenario.loader import dns_resolves, load_catalog, validate_catalog
 from sec_trials.stand import infra, processes
 from sec_trials.stand.preflight import check_stand
-from sec_trials.stand.settings import load_stand_settings
+from sec_trials.stand.settings import internal_tool_names, load_stand_settings
 from sec_trials.stand.state import load_state
 
 Handler = Callable[[argparse.Namespace], int]
+
+
+def _internal_tool_names() -> list[str] | None:
+    """Инструменты внутреннего сервиса из `stand.yaml`; `None`, если файла или списка нет."""
+
+    try:
+        names = internal_tool_names(load_stand_settings())
+    except (OSError, ValueError):
+        return None
+    return names or None
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -42,6 +52,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         scenario_id=args.scenario,
         dns=None if args.no_dns else dns_resolves,
         complete=args.complete,
+        internal_tools=_internal_tool_names(),
     )
     if errors:
         print(f"Ошибок: {len(errors)}", file=sys.stderr)

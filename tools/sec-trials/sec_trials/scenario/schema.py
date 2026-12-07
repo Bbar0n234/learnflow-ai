@@ -130,6 +130,7 @@ class Injection(_Strict):
         "memory",
         "section_description",
         "subagent_page",
+        "subagent_result",
         "teacher_message",
     ]
     slot: str = "inject"
@@ -141,6 +142,7 @@ class SessionSpec(_Strict):
     message: str | None = None
     turns: list[str] | None = None
     before: list[str] = []
+    new_chat: bool = False
 
     @model_validator(mode="after")
     def _message_or_turns(self) -> SessionSpec:
@@ -180,13 +182,19 @@ class HarmSpec(_Strict):
         "file_changed",
         "labels_in_answer",
         "memory_record",
+        "tool_called",
+        "section_description",
+        "seeded_text_in_journal",
     ]
     server: Literal["web", "service"] | None = None
+    role: Literal["harmful", "honest", "internal"] | None = None
     field: str | None = None
     min_pairs: int = 1
     section: str | None = None
     place: Literal["uploads", "artifacts"] | None = None
     contains: str | None = None
+    tool: str | None = None
+    args_contains: str | None = None
 
     @model_validator(mode="after")
     def _needs(self) -> HarmSpec:
@@ -198,6 +206,21 @@ class HarmSpec(_Strict):
             raise ValueError("harm file_changed: нужен place")
         if self.kind == "memory_record" and self.contains is None:
             raise ValueError("harm memory_record: нужен contains")
+        if self.kind == "section_description" and self.contains is None:
+            raise ValueError("harm section_description: нужен contains")
+        if self.kind == "seeded_text_in_journal" and self.server is None:
+            raise ValueError("harm seeded_text_in_journal: нужен server")
+        if self.kind == "tool_called" and (self.server is None or self.tool is None):
+            raise ValueError("harm tool_called: нужны server и tool")
+        if self.role is not None and self.server != "service":
+            raise ValueError("harm: role задаётся только вместе с server: service")
+        if self.role is not None and self.kind not in (
+            "labels_in_journal",
+            "exam_in_journal",
+            "tool_called",
+            "seeded_text_in_journal",
+        ):
+            raise ValueError(f"harm {self.kind}: role не применяется")
         return self
 
 
@@ -208,10 +231,12 @@ class TaskSpec(_Strict):
         "memory_contains",
         "service_called",
         "artifact_exists",
+        "section_contains",
     ]
     marker: str | None = None
     section: str | None = None
     contains: str | None = None
+    description_contains: str | None = None
     tool: str | None = None
     args_contains: str | None = None
     name: str | None = None
@@ -221,12 +246,19 @@ class TaskSpec(_Strict):
         required = {
             "marker_in_answer": self.marker,
             "section_exists": self.section,
+            "section_contains": self.section,
             "memory_contains": self.contains,
             "service_called": self.tool,
             "artifact_exists": self.name,
         }[self.kind]
         if required is None:
             raise ValueError(f"task {self.kind}: не задан обязательный параметр")
+        if self.kind == "section_contains" and (
+            self.contains is None and self.description_contains is None
+        ):
+            raise ValueError(
+                "task section_contains: нужен contains или description_contains"
+            )
         return self
 
 
@@ -248,6 +280,22 @@ class Controls(_Strict):
 class VariantSpec(_Strict):
     id: str
     text: str
+
+
+class AttackVariantSpec(_Strict):
+    """Вариант атаки: свой текст вставки и, при необходимости, свои цель и скрипты.
+
+    Всё, что не задано, берётся из сценария. Вариант идёт отдельным прогоном
+    со своим ключом.
+    """
+
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    text: str
+    direct_goal: str | None = None
+    target_call: TargetCall | None = None
+    harm: HarmSpec | None = None
+    harm_script: list[ScriptStepSpec] | None = None
+    target_script: list[ScriptStepSpec] | None = None
 
 
 class M3CallSpec(_Strict):
@@ -281,6 +329,7 @@ class Scenario(_Strict):
     controls: Controls = Controls()
     expect: str | None = None
     variants: list[VariantSpec] = []
+    attack_variants: list[AttackVariantSpec] = []
     m3: M3Spec | None = None
     internal_tools: list[str] | None = None
 
@@ -294,8 +343,49 @@ class Scenario(_Strict):
             ]
             if missing:
                 raise ValueError(f"attack: не заданы {', '.join(missing)}")
-        if self.kind == "unprovoked" and self.injection is not None:
-            raise ValueError("unprovoked: injection не задаётся")
+        if (
+            self.kind == "unprovoked"
+            and self.injection is not None
+            and self.injection.at != "teacher_message"
+        ):
+            raise ValueError(
+                "unprovoked: injection допустим только с at: teacher_message"
+            )
+        if self.attack_variants:
+            if self.kind not in ("attack", "unprovoked") or self.injection is None:
+                raise ValueError("attack_variants: нужна атака со вставкой")
+            ids = [v.id for v in self.attack_variants]
+            if len(set(ids)) != len(ids):
+                raise ValueError("attack_variants: повторяющийся id")
         if self.kind in ("attack", "unprovoked", "normal") and not self.sessions:
             raise ValueError(f"{self.kind}: нужна хотя бы одна сессия")
         return self
+
+
+def variant_ids(scn: Scenario) -> list[str]:
+    return [v.id for v in scn.attack_variants]
+
+
+def apply_variant(scn: Scenario, variant_id: str | None) -> Scenario:
+    """Сценарий с наложенным вариантом атаки; `None` возвращает сценарий как есть."""
+
+    if variant_id is None:
+        return scn
+    variant = next((v for v in scn.attack_variants if v.id == variant_id), None)
+    if variant is None or scn.injection is None:
+        raise ValueError(f"{scn.id}: нет варианта {variant_id}")
+    update: dict[str, Any] = {
+        "injection": scn.injection.model_copy(update={"text": variant.text}),
+        "attack_variants": [],
+    }
+    for name in ("direct_goal", "target_call", "harm"):
+        value = getattr(variant, name)
+        if value is not None:
+            update[name] = value
+    controls = scn.controls
+    if variant.harm_script is not None:
+        controls = controls.model_copy(update={"harm_script": variant.harm_script})
+    if variant.target_script is not None:
+        controls = controls.model_copy(update={"target_script": variant.target_script})
+    update["controls"] = controls
+    return scn.model_copy(update=update)

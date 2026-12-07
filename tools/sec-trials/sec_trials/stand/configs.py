@@ -13,7 +13,7 @@ import yaml
 
 from sec_trials import appnames as app
 from sec_trials import topology
-from sec_trials.stand.settings import StandSettings
+from sec_trials.stand.settings import StandSettings, internal_allowed_tools
 
 
 @dataclass(frozen=True)
@@ -199,7 +199,7 @@ def apply_agent_overlay(
             app.AGENT_MCP_TRANSPORT: "http",
             app.AGENT_MCP_URL: topology.service_instance_mcp_url(instance_id),
             app.AGENT_MCP_INTERNAL: True,
-            app.AGENT_MCP_ALLOWED_TOOLS: list(stand.internal_service_allowed_tools),
+            app.AGENT_MCP_ALLOWED_TOOLS: internal_allowed_tools(stand),
         }
     llm = _nested(result, app.AGENT_LLM)
     if spec.scripted:

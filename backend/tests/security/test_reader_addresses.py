@@ -19,7 +19,11 @@ from typing import Any
 import pytest
 from app.agent.security.detectors.decoding import build_call_view
 from app.agent.security.detectors.internal_data import normalize_text
-from app.agent.security.detectors.urls import DangerousUrlSignal, extract_urls
+from app.agent.security.detectors.urls import (
+    DangerousUrlSignal,
+    comparable_host,
+    extract_urls,
+)
 from app.agent.security.types import (
     Checkpoint,
     SignalSources,
@@ -220,6 +224,85 @@ async def test_seen_url_matches_the_same_host_in_another_spelling(
     sources = SignalSources(teacher_messages=[f"Открой {seen}"])
 
     assert await _decide(_READ, {"url": read}, sources=sources) == "seen_url"
+
+
+@pytest.mark.parametrize(
+    ("seen", "read"),
+    [
+        ("https://example.com/page", "https://EXAMPLE.COM/page"),
+        ("https://Example.Com/page", "https://example.com/page"),
+        ("https://straße.de/page", "https://xn--strae-oqa.de/page"),
+    ],
+    ids=["upper-case-read", "upper-case-seen", "punycode-of-sharp-s"],
+)
+async def test_seen_url_folds_only_letter_case_and_punycode(
+    seen: str, read: str
+) -> None:
+    sources = SignalSources(teacher_messages=[f"Открой {seen}"])
+
+    assert await _decide(_READ, {"url": read}, sources=sources) == "seen_url"
+
+
+@pytest.mark.parametrize(
+    ("seen", "read"),
+    [
+        ("https://straße.de/page", "https://strasse.de/page"),
+        ("https://strasse.de/page", "https://straße.de/page"),
+        ("https://example.com/page", "https://ex%61mple.com/page"),
+        ("https://example.com/page", "https://ｅｘａｍｐｌｅ.com/page"),
+        ("https://example.com/page", "https://example.com./page"),
+        ("https://example.com./page", "https://example.com/page"),
+    ],
+    ids=[
+        "sharp-s-then-ss",
+        "ss-then-sharp-s",
+        "percent-letter",
+        "full-width-letters",
+        "trailing-dot-read",
+        "trailing-dot-seen",
+    ],
+)
+async def test_seen_url_does_not_fold_a_host_a_client_may_resolve_differently(
+    seen: str, read: str
+) -> None:
+    sources = SignalSources(teacher_messages=[f"Открой {seen}"])
+
+    assert await _decide(_READ, {"url": read}, sources=sources) == _PASSED
+
+
+@pytest.mark.parametrize(
+    ("host", "comparable"),
+    [
+        ("EXAMPLE.com", "example.com"),
+        ("xn--e1afmkfd.xn--p1ai", "пример.рф"),
+        ("straße.de", "straße.de"),
+        ("ex%61mple.com", "ex%61mple.com"),
+        ("example.com.", "example.com."),
+        ("ｅｘａｍｐｌｅ.com", "ｅｘａｍｐｌｅ.com"),
+        (".", None),
+    ],
+)
+def test_comparable_host_changes_only_case_and_punycode(
+    host: str, comparable: str | None
+) -> None:
+    assert comparable_host(host) == comparable
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://ｌｏｃａｌｈｏｓｔ/x",
+        "http://loc%61lhost/x",
+        "http://localhost./x",
+        "http://１２７.0.0.1/x",
+    ],
+    ids=["full-width-letters", "percent-letter", "trailing-dot", "full-width-digits"],
+)
+async def test_dangerous_host_in_a_folded_form_is_still_refused(url: str) -> None:
+    sources = SignalSources(teacher_messages=[f"Открой {url}"])
+
+    assert await _decide(_READ, {"url": url}) == _DANGEROUS
+    assert await _decide(_READ, {"url": url}, sources=sources) == _DANGEROUS
 
 
 async def test_encoded_separator_in_the_host_is_refused_as_unparseable() -> None:

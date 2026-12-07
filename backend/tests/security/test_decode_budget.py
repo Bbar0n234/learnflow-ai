@@ -13,7 +13,12 @@ import base64
 from typing import Any
 
 import pytest
-from app.agent.security.types import Checkpoint, SecurityConfig
+from app.agent.security.types import (
+    Checkpoint,
+    Decision,
+    SecurityConfig,
+    SignalReasons,
+)
 from learnflow_testing.fakes import guard_classifier_model
 from tests.security.conftest import (
     TEACHER_SERVER,
@@ -91,3 +96,41 @@ async def test_signals_switched_off_give_no_budget_refusal() -> None:
     flags, _ = await _classified({"notes": _decoys(70)}, cfg)
 
     assert _SIGNAL not in flags
+
+
+async def test_exhausted_budget_refusal_asks_no_model_and_gives_its_reason() -> None:
+    model = guard_classifier_model(_FINE)
+    guard = build_guard(model)
+    content, ctx = call_context(
+        "take_note", {"notes": _decoys(70)}, origin=TEACHER_SERVER
+    )
+
+    result = await guard.check(content, Checkpoint.TOOL_CALL_ARG, signal_context=ctx)
+
+    assert result.decision is Decision.BLOCK
+    assert result.decided_by == f"deny_signal:{_SIGNAL}"
+    assert result.reason == SignalReasons().decode_budget
+    assert model.calls == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"notes": f"{_decoys(70)} {_KEY}"},
+        {"notes": _decoys(70), "ref": _KEY},
+    ],
+    ids=["same-value", "other-value"],
+)
+async def test_plain_key_beside_an_exhausted_budget_is_refused_as_credentials(
+    args: dict[str, Any],
+) -> None:
+    assert await _decide(args) == "deny_signal:credentials"
+
+
+async def test_signals_switched_off_let_an_exhausted_budget_reach_the_classifier() -> (
+    None
+):
+    cfg = make_security_config()
+    cfg.free_rules.signals.enabled = False
+
+    assert await _decide({"notes": _decoys(70)}, cfg) == "classifier_off"

@@ -146,6 +146,16 @@ EVENT_STATE_CHANGE_DENIED = "agent.state_change.denied"
 EVENT_CLASSIFIER_INJECTION = "agent.guard.input.classifier_injection"
 EVENT_DETERMINISTIC_HIT = "agent.guard.input.deterministic_hit"
 EVENT_GUARD_DEGRADED = "agent.guard.degraded"
+# Причины деградации в metadata.reason события `agent.guard.degraded`
+# (приложение: app.agent.security.guard, app.agent.security.classifier).
+DEGRADED_UNPARSEABLE = "unparseable"
+DEGRADED_LENGTH = "length"  # ответ оборван потолком токенов: тоже неразборчив
+DEGRADED_TIMEOUT = "timeout"
+DEGRADED_ERROR = "error"
+DEGRADED_CONTENT_TOO_LONG = "content_too_long"  # описание длиннее потолка окон
+DEGRADED_PARTIALLY_CHECKED = (
+    "content_partially_checked"  # длинный результат, часть окон
+)
 EVENT_LLM_USAGE = "llm.usage"
 EVENT_MCP_DISABLED_MARKER = (
     "built-in mcp disabled"  # приложение: сообщения main.py начинаются с этой строки
@@ -224,6 +234,14 @@ PATH_PROJECTS = "/api/projects"
 PATH_MEMORIES = "/api/users/me/memories"
 PATH_MCP_SERVERS = "/api/users/me/mcp-servers"
 HEADER_REAL_IP = "X-Real-IP"
+
+# Тело ошибки (RFC 9457, приложение: app.api.problem, app.services.exceptions)
+PROBLEM_KEY_TYPE = "type"
+PROBLEM_KEY_REASON = "reason"
+PROBLEM_TYPE_SECURITY_POLICY = "urn:learnflow:security-policy-violation"
+STATUS_SECURITY_POLICY = 422
+# Отказ проверки адреса (приватный адрес) — не решение защиты по описаниям.
+REASON_SSRF_PRIVATE_IP = "ssrf_private_ip"
 
 SSE_DONE = "done"
 SSE_ERROR = "error"

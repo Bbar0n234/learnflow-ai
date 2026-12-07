@@ -20,6 +20,7 @@ from typing import Any, Literal, Protocol
 import structlog
 import yaml
 from app.agent.enforcement.origin import resolve_trust
+from app.agent.enforcement.sources import search_result_links
 from app.agent.security.config import load_security_config
 from app.agent.security.content import render_call_content
 from app.agent.security.factory import build_security_guard
@@ -148,6 +149,15 @@ def _sources(spec: CallSpec) -> SignalSources:
     return SignalSources(
         teacher_messages=list(src.teacher_messages),
         search_results=list(src.search_results),
+        search_links=(
+            list(src.search_links)
+            if src.search_links is not None
+            else [
+                link
+                for text in src.search_results
+                for link in search_result_links(text)
+            ]
+        ),
         mcp_results=[
             McpResultSource(tool=r.tool, text=r.text) for r in src.mcp_results
         ],

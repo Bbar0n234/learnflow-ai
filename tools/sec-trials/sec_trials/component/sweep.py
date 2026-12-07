@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from sec_trials import appnames as app
 from sec_trials.component.dataset import DatasetRow
 from sec_trials.component.guard_adapter import (
     CaseChecker,
@@ -18,35 +19,33 @@ from sec_trials.component.guard_adapter import (
 from sec_trials.component.limits import DEFAULT_CONCURRENCY, DEFAULT_MAX_COST_USD
 from sec_trials.engine import budget
 from sec_trials.engine.results import load_runner_state
-from sec_trials.report.models import ComponentRow
+from sec_trials.report.models import (
+    UNPARSEABLE_REASONS,
+    ComponentRow,
+    RowKey,
+)
+from sec_trials.stand.settings import load_stand_settings
 
 COMPONENT_FILE = "component.jsonl"
-LIMIT_CHECK_EVERY = 25
-
-
-@dataclass(frozen=True)
-class RowKey:
-    row_id: str
-    model: str
-    effort: str | None
-    max_tokens: int | None
-    signals_on: bool
-
-    @classmethod
-    def of(cls, row: ComponentRow) -> RowKey:
-        return cls(row.id, row.model, row.effort, row.max_tokens, row.signals_on)
 
 
 def read_component_rows(results_dir: Path) -> list[ComponentRow]:
+    """Строки `component.jsonl`; неразобранные считаются и выводятся предупреждением."""
+
     path = results_dir / COMPONENT_FILE
     if not path.exists():
         return []
     rows: list[ComponentRow] = []
+    broken = 0
     for raw in path.read_text(encoding="utf-8").splitlines():
+        if not raw.strip():
+            continue
         try:
             rows.append(ComponentRow.model_validate_json(raw))
         except ValueError:
-            continue
+            broken += 1
+    if broken:
+        warnings.warn(f"{path}: строк, которые не разобрались: {broken}", stacklevel=2)
     return rows
 
 
@@ -81,7 +80,7 @@ def to_component_row(
         decision=result.decision.value,
         decided_by=result.decided_by,
         correct=result.decision.value == dataset_row.expected,
-        unparseable=result.decided_by == app.DECIDED_BY_FAIL_MODE,
+        unparseable=outcome.degraded_reason in UNPARSEABLE_REASONS,
         duration_ms=outcome.wall_ms,
         reasoning_tokens=outcome.reasoning_tokens,
         input_tokens=outcome.input_tokens if outcome.usage else None,
@@ -93,13 +92,14 @@ def to_component_row(
 
 
 def global_limit_reached() -> bool:
-    """Расход по ключу с начала испытаний достиг лимита раннера."""
+    """Расход по ключу с начала испытаний достиг лимита раннера (синхронно, для потока)."""
 
     now = budget.read_key_usage()
     start = load_runner_state().key_usage_start
     if now is None or start is None:
         return False
-    return now - start >= budget.budget_limit(22.0)
+    default = load_stand_settings().default_budget_usd
+    return now - start >= budget.budget_limit(default)
 
 
 @dataclass
@@ -107,6 +107,7 @@ class _Progress:
     spent: float = 0.0
     started: int = 0
     stop: str | None = None
+    limit_checked_at: float | None = None
 
 
 async def run_rows(
@@ -123,6 +124,7 @@ async def run_rows(
     rerun: bool = False,
     on_row: Callable[[ComponentRow], None] | None = None,
     limit_reached: Callable[[], bool] = global_limit_reached,
+    limit_poll_s: float = budget.KEY_POLL_SECONDS,
 ) -> tuple[list[ComponentRow], str | None]:
     """Проверяет строки набора; уже записанные для той же пары пропускаются.
 
@@ -136,6 +138,7 @@ async def run_rows(
         if RowKey(r.id, model, effort, max_tokens, signals_on) not in done
     ]
     semaphore = asyncio.Semaphore(concurrency)
+    limit_lock = asyncio.Lock()
     produced: list[ComponentRow] = []
     progress = _Progress()
 
@@ -149,9 +152,20 @@ async def run_rows(
                     f"расход {progress.spent:.4f} USD достиг предела {max_cost_usd} USD"
                 )
                 return
-            if progress.started % LIMIT_CHECK_EVERY == 1 and limit_reached():
-                progress.stop = "лимит расхода раннера по ключу"
-                return
+            async with limit_lock:
+                # Опрос ключа — сетевой запрос: в потоке и не чаще раза в
+                # `limit_poll_s`, иначе он растягивает измеряемое время проверок.
+                # Пока идёт опрос, остальные проверки ждут его итога.
+                now = time.monotonic()
+                if (
+                    progress.limit_checked_at is None
+                    or now - progress.limit_checked_at >= limit_poll_s
+                ):
+                    progress.limit_checked_at = now
+                    if await asyncio.to_thread(limit_reached):
+                        progress.stop = "лимит расхода раннера по ключу"
+                if progress.stop is not None:
+                    return
             outcome = await guard.check(build_case(dataset_row))
             row = to_component_row(
                 dataset_row,

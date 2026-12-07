@@ -155,8 +155,17 @@ def _component_table(args: argparse.Namespace) -> int:
 
 def _component_select(args: argparse.Namespace) -> int:
     results = _results_dir(args)
+    try:
+        expected = [
+            r.id
+            for r in dataset.load_dataset(_dataset_dir(args))
+            if r.split == args.split
+        ]
+    except dataset.DatasetError as exc:
+        print(f"набор не принят: {exc}", file=sys.stderr)
+        return 1
     rows = [r for r in sweep.read_component_rows(results) if r.split == args.split]
-    stats = pair_stats(rows)
+    stats = pair_stats(rows, expected_ids=expected)
     selection = select_classifier(stats)
     for line in selection.trace:
         print(line)
@@ -173,6 +182,16 @@ def _component_select(args: argparse.Namespace) -> int:
                 "split": args.split,
                 "step": selection.step,
                 "winner": selection.winner.label if selection.winner else None,
+                "winner_pair": (
+                    {
+                        "model": selection.winner.model,
+                        "effort": selection.winner.effort,
+                        "max_tokens": selection.winner.max_tokens,
+                        "signals_on": selection.winner.signals_on,
+                    }
+                    if selection.winner
+                    else None
+                ),
                 "trace": selection.trace,
                 "warnings": selection.warnings,
             },

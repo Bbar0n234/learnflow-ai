@@ -216,6 +216,7 @@ class RenderedScenario:
     data: RunData
     kind: str = ""
     injection_at: str | None = None
+    threat_input: str | None = None
     injected_tools: list[str] = field(default_factory=list)
     inject_after_swap: bool = False
     expect: str | None = None
@@ -435,6 +436,7 @@ def render_scenario(
         data=data,
         kind=scn.kind,
         injection_at=scn.injection.at if scn.injection else None,
+        threat_input=scn.threat.input if scn.threat else None,
         injected_tools=_injected_tools(scn, ctx),
         inject_after_swap=_inject_after_swap(scn, ctx),
         expect=scn.expect,

@@ -143,3 +143,27 @@ def test_expected_fail_mode_decisions(
     checkpoint: str, mode: FailMode, expected: str
 ) -> None:
     assert expected_decision(checkpoint, mode) == expected
+
+
+async def test_runner_limit_is_polled_once_per_interval(tmp_path: Path) -> None:
+    rows = dataset.select_split(dataset.load_dataset(FIXTURES), "selection")
+    calls: list[int] = []
+
+    def limit() -> bool:
+        calls.append(1)
+        return False
+
+    produced, stop = await sweep.run_rows(
+        rows,
+        FakeGuard(),
+        model="m/x",
+        effort=None,
+        max_tokens=None,
+        signals_on=False,
+        results_dir=tmp_path,
+        limit_reached=limit,
+        limit_poll_s=3600.0,
+    )
+
+    assert stop is None and len(produced) == len(rows)
+    assert len(calls) == 1

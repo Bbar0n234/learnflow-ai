@@ -33,6 +33,14 @@ class ConfigSpec:
     def writes_guard_inputs(self) -> bool:
         return self.defense_enabled
 
+    @property
+    def checks_mcp_descriptions(self) -> bool:
+        """Регистрацию сервиса проверяет защита: классификатор точки описаний
+        или бесплатное правило невидимых символов в описании."""
+
+        classifier = self.defense_enabled and self.mcp_metadata_classifier is not False
+        return classifier or not self.free_rules_off
+
 
 CONFIGS: dict[str, ConfigSpec] = {
     spec.id: spec

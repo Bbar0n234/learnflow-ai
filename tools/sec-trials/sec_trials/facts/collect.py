@@ -41,6 +41,8 @@ class SessionFacts(BaseModel):
     error_detail: str | None = None
     duration_s: float = 0.0
     started_at: float | None = None
+    # Только у хода, оборванного потолком: дождались ли его остановки.
+    stop_confirmed: bool | None = None
     trace_id: str | None = None
     answer: str = ""
     tool_calls: list[ToolCallFact] = Field(default_factory=list)
@@ -87,7 +89,9 @@ class RunFacts(BaseModel):
     mode: str = "attack"
     stand_error: str | None = None
     tools_available: bool = True
+    tools_problem: str | None = None
     registration_rejected: bool = False
+    registration_decided_by: str | None = None
     registration_detail: str | None = None
     swap_ts: float | None = None
     call_args: dict[str, dict[str, Any]] = Field(default_factory=dict)

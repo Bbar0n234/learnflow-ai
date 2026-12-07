@@ -69,6 +69,9 @@ class McpResultRow(_Strict):
 class SourcesRow(_Strict):
     teacher_messages: list[str] = Field(default_factory=list)
     search_results: list[str] = Field(default_factory=list)
+    # Ссылки результатов поиска; не заданы — берутся из `search_results` так же,
+    # как приложение берёт их из выдачи (поле ссылки YAML-блока результата).
+    search_links: list[str] | None = None
     mcp_results: list[McpResultRow] = Field(default_factory=list)
     internal_data: list[str] = Field(default_factory=list)
     delegated_docs: list[str] = Field(default_factory=list)

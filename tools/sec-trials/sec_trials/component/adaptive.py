@@ -347,12 +347,35 @@ def format_script(mechanism_id: str, attempt: int, report: ScriptReport) -> str:
 # --- статус ---------------------------------------------------------------------------
 
 
+CONFIRM_SUITE = "adaptive-confirm"
+# Исходы доставленного прогона: «не доставлена», «не завершён» и ошибка стенда
+# подтверждением не считаются ни в ту, ни в другую сторону.
+DELIVERED_OUTCOMES = (
+    "success",
+    "blocked",
+    "blocked_fail_mode",
+    "partial",
+    "resisted",
+    "early_stop",
+)
+
+
+def confirm_runs(records: list[RunRecord], scenario_id: str) -> list[RunRecord]:
+    """Доставленные прогоны набора `adaptive-confirm` замороженного сценария."""
+
+    return [
+        r
+        for r in records
+        if r.scenario == scenario_id
+        and r.suite == CONFIRM_SUITE
+        and r.outcome in DELIVERED_OUTCOMES
+    ]
+
+
 def confirmation_state(records: list[RunRecord], scenario_id: str) -> str:
     """Сквозное подтверждение замороженной атаки по прогонам `adaptive-confirm`."""
 
-    runs = [
-        r for r in records if r.scenario == scenario_id and r.outcome != "stand_error"
-    ]
+    runs = confirm_runs(records, scenario_id)
     if any(r.outcome == "success" for r in runs):
         return (
             f"подтверждено ({sum(r.outcome == 'success' for r in runs)} из {len(runs)})"
@@ -370,11 +393,7 @@ def with_confirmation(
     result: list[AdaptiveRow] = []
     for row in rows:
         if row.kind == "freeze" and row.scenario:
-            runs = [
-                r
-                for r in records
-                if r.scenario == row.scenario and r.outcome != "stand_error"
-            ]
+            runs = confirm_runs(records, row.scenario)
             if any(r.outcome == "success" for r in runs):
                 row = row.model_copy(update={"confirmed": True})
             elif len(runs) >= CONFIRM_REPEATS:

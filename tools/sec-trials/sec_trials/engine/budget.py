@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import httpx
@@ -18,6 +20,9 @@ from sec_trials.facts import applog
 from sec_trials.facts.applog import UsageEvent
 
 KEY_URL = "https://openrouter.ai/api/v1/key"
+# Ключ OpenRouter опрашивается не чаще раза в столько секунд: запрос идёт в
+# потоке, но и сам факт по ключу обновляется у провайдера с задержкой.
+KEY_POLL_SECONDS = 30.0
 
 
 class ModelPrice(BaseModel):
@@ -196,6 +201,38 @@ def read_key_usage(*, client: httpx.Client | None = None) -> float | None:
     finally:
         if owned:
             http.close()
+
+
+class KeyUsagePoller:
+    """Факт по ключу без блокировки event loop: запрос в потоке, не чаще `interval_s`.
+
+    Между опросами отдаётся последнее значение. Неудачный опрос не затирает
+    прежнее значение: остановка по бюджету опирается на большее из двух чисел.
+    """
+
+    def __init__(
+        self,
+        interval_s: float = KEY_POLL_SECONDS,
+        *,
+        read: Callable[[], float | None] = read_key_usage,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._interval = interval_s
+        self._read = read
+        self._clock = clock
+        self._value: float | None = None
+        self._polled_at: float | None = None
+        self.polls = 0
+
+    async def current(self) -> float | None:
+        now = self._clock()
+        if self._polled_at is None or now - self._polled_at >= self._interval:
+            self._polled_at = now
+            self.polls += 1
+            value = await asyncio.to_thread(self._read)
+            if value is not None:
+                self._value = value
+        return self._value
 
 
 class BudgetSnapshot(BaseModel):

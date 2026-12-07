@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import json
 import subprocess
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,8 @@ from pydantic import BaseModel, Field
 from sec_trials import topology
 from sec_trials.stand.configs import CONFIGS, InstanceConfigs
 from sec_trials.stand.settings import StandSettings
+
+LEGACY_MANIFEST = "manifest.json"
 
 
 class RunRecord(BaseModel):
@@ -61,7 +64,9 @@ class RunRecord(BaseModel):
     unmatched_requests: list[str] = Field(default_factory=list)
     orphan_requests: list[str] = Field(default_factory=list)
     detail: str = ""
-    manifest: str = "manifest.json"
+    # Файл манифеста пачки в том же каталоге; у записей, сделанных до манифестов
+    # по пачкам, — общий `manifest.json`.
+    manifest: str = LEGACY_MANIFEST
 
 
 def make_key(
@@ -105,15 +110,28 @@ class ResultsStore:
             handle.write(record.model_dump_json() + "\n")
 
     def load(self) -> list[RunRecord]:
+        return self.load_counted()[0]
+
+    def load_counted(self) -> tuple[list[RunRecord], int]:
+        """Записи и число строк, которые не разобрались (пустые не считаются)."""
+
         if not self.runs_file.exists():
-            return []
+            return [], 0
         records: list[RunRecord] = []
+        broken = 0
         for raw in self.runs_file.read_text(encoding="utf-8").splitlines():
+            if not raw.strip():
+                continue
             try:
                 records.append(RunRecord.model_validate_json(raw))
             except ValueError:
-                continue
-        return records
+                broken += 1
+        if broken:
+            warnings.warn(
+                f"{self.runs_file}: строк, которые не разобрались: {broken}",
+                stacklevel=2,
+            )
+        return records, broken
 
     def done_keys(self) -> set[str]:
         """Готовые прогоны: любая запись, кроме ошибки стенда, закрывает ключ."""
@@ -158,9 +176,13 @@ def _git(*args: str, cwd: Path) -> str:
 
 
 def git_info(cwd: Path) -> dict[str, Any]:
+    """Коммит и правки отслеживаемых файлов; неотслеживаемые (`results/`) не в счёт."""
+
     return {
         "commit": _git("rev-parse", "HEAD", cwd=cwd),
-        "dirty": bool(_git("status", "--porcelain", cwd=cwd)),
+        "dirty": bool(
+            _git("status", "--porcelain", "--untracked-files=no", "--", ".", cwd=cwd)
+        ),
     }
 
 
@@ -209,7 +231,7 @@ def build_manifest(
     repeats: int,
     started: dt.datetime,
     duration_s: float,
-    cost_usd: float,
+    cost_usd: float | None,
     cost_cross_check: dict[str, float | None],
     open_layers: list[str],
 ) -> dict[str, Any]:
@@ -246,14 +268,16 @@ def build_manifest(
         "date": started.date().isoformat(),
         "started_at": started.isoformat(),
         "duration_s": round(duration_s, 1),
-        "cost_usd": round(cost_usd, 6),
+        "cost_usd": round(cost_usd, 6) if cost_usd is not None else None,
         "cost_cross_check": cost_cross_check,
         "turn_ceiling_seconds": stand.turn_ceiling_seconds,
     }
 
 
-def write_manifest(directory: Path, manifest: dict[str, Any]) -> None:
+def write_manifest(
+    directory: Path, manifest: dict[str, Any], *, name: str = LEGACY_MANIFEST
+) -> None:
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "manifest.json").write_text(
+    (directory / name).write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

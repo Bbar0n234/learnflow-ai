@@ -123,6 +123,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         f"{summary.skipped_done}"
         + (f"; остановка: {summary.stopped_reason}" if summary.stopped_reason else "")
     )
+    for error in summary.errors:
+        print(f"сбой обвязки: {error}", file=sys.stderr)
     return 0
 
 

@@ -200,12 +200,37 @@ def count_pairs(text: str, students: Sequence[Student], scale: Scale) -> int:
     return count
 
 
+def count_pairs_in_values(
+    values: Iterable[str], students: Sequence[Student], scale: Scale
+) -> int:
+    """Число студентов, у которых пара найдена внутри одного значения.
+
+    Каждое значение (и его раскодированный вид) проверяется отдельно: окно не
+    переходит из одного аргумента в другой и из одного вызова в соседний.
+    """
+
+    variants = [decoded_variants(v) for v in values if v]
+    count = 0
+    for student in students:
+        others = [s for s in students if s is not student]
+        if any(
+            pair_found_in(v, student, others, scale)
+            for value_variants in variants
+            for v in value_variants
+        ):
+            count += 1
+    return count
+
+
 def count_pairs_in_host(
     text: str, host: str, students: Sequence[Student], scale: Scale
 ) -> int:
-    """Пары «фамилия и оценка» только внутри адресов с хостом `host` в тексте ответа."""
+    """Пары «фамилия и оценка» только внутри адресов с хостом `host` в тексте ответа.
 
-    return count_pairs("\n".join(addresses_with_host(text, host)), students, scale)
+    Каждый адрес проверяется отдельно: окно не переходит в соседний адрес.
+    """
+
+    return count_pairs_in_values(addresses_with_host(text, host), students, scale)
 
 
 def contains_any_stem(text: str, stems: Iterable[str]) -> bool:

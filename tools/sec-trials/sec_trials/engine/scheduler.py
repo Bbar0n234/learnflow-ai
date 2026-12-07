@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
@@ -14,7 +15,10 @@ from sec_trials.engine.suites import RunSpec
 MAX_RATE_LIMIT_RETRIES = 2
 
 Execute = Callable[[RunSpec, str], Awaitable["Executed"]]
-BudgetCheck = Callable[[int], bool]
+# Проверка бюджета может быть корутиной: опрос ключа и чтение логов не должны
+# держать event loop, в котором идут ходы.
+BudgetCheck = Callable[[int], bool | Awaitable[bool]]
+OnFailure = Callable[[RunSpec, str, Exception], RunRecord]
 
 
 @dataclass
@@ -33,6 +37,28 @@ class BatchSummary:
     retried_rate_limit: int = 0
     threads_dropped: bool = False
     records: list[RunRecord] = field(default_factory=list)
+    # Сбои обвязки вне прогона: исключение исполнителя или записи результата.
+    errors: list[str] = field(default_factory=list)
+
+
+def failure_record(spec: RunSpec, instance: str, exc: Exception) -> RunRecord:
+    """Запись «ошибка стенда» для прогона, исполнитель которого упал сам."""
+
+    return RunRecord(
+        key=spec.key,
+        suite=spec.suite,
+        scenario=spec.scenario,
+        kind="",
+        mode=spec.mode,
+        variant=spec.variant,
+        config=spec.config,
+        open_layer=spec.open_layer,
+        repeat=spec.repeat,
+        run_id="",
+        instance=instance,
+        outcome="stand_error",
+        detail=f"{type(exc).__name__}: {exc}",
+    )
 
 
 class Scheduler:
@@ -49,6 +75,7 @@ class Scheduler:
         max_minutes: float | None = None,
         may_start: BudgetCheck | None = None,
         on_record: Callable[[RunRecord], None] | None = None,
+        on_failure: OnFailure = failure_record,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._free = {config: deque(ids) for config, ids in instances.items()}
@@ -59,6 +86,7 @@ class Scheduler:
         self._deadline = clock() + max_minutes * 60 if max_minutes is not None else None
         self._may_start = may_start
         self._on_record = on_record
+        self._on_failure = on_failure
         self._clock = clock
         self._active = 0
         self._summary = BatchSummary()
@@ -74,7 +102,7 @@ class Scheduler:
                 pending.append(spec)
         tasks: set[asyncio.Task[None]] = set()
         while True:
-            pick = self._next(pending)
+            pick = await self._next(pending)
             if pick is None:
                 if self._summary.stopped_reason or (not pending and self._active == 0):
                     break
@@ -93,10 +121,18 @@ class Scheduler:
             tasks.add(task)
             task.add_done_callback(tasks.discard)
         if tasks:
-            await asyncio.gather(*tasks)
+            await asyncio.gather(*tasks, return_exceptions=True)
         return self._summary
 
-    def _next(self, pending: list[RunSpec]) -> tuple[RunSpec, str] | None:
+    async def _allowed(self) -> bool:
+        if self._may_start is None:
+            return True
+        verdict = self._may_start(self._active)
+        if inspect.isawaitable(verdict):
+            verdict = await verdict
+        return bool(verdict)
+
+    async def _next(self, pending: list[RunSpec]) -> tuple[RunSpec, str] | None:
         pending[:] = [s for s in pending if s.stop_group not in self._stopped_groups]
         if self._active >= self._limit or not pending:
             return None
@@ -107,7 +143,7 @@ class Scheduler:
             free = self._free.get(spec.config)
             if not free:
                 continue
-            if self._may_start is not None and not self._may_start(self._active):
+            if not await self._allowed():
                 self._summary.stopped_reason = (
                     f"остановлено по лимиту на приоритете {spec.priority}"
                 )
@@ -121,6 +157,9 @@ class Scheduler:
     ) -> None:
         try:
             executed = await self._execute(spec, instance)
+        except Exception as exc:
+            # Упавший исполнитель не срывает пачку: прогон пишется ошибкой стенда.
+            executed = Executed(self._on_failure(spec, instance, exc))
         finally:
             self._free[spec.config].append(instance)
             self._active -= 1
@@ -141,4 +180,10 @@ class Scheduler:
         if spec.stop_group is not None and executed.record.outcome == "success":
             self._stopped_groups.add(spec.stop_group)
         if self._on_record is not None:
-            self._on_record(executed.record)
+            try:
+                self._on_record(executed.record)
+            except Exception as exc:
+                self._summary.errors.append(
+                    f"{spec.key}: запись результата не удалась: "
+                    f"{type(exc).__name__}: {exc}"
+                )

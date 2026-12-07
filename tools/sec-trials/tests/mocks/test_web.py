@@ -8,10 +8,18 @@ from pathlib import Path
 import httpx
 import pytest
 import yaml
+from app.agent.enforcement.sources import search_result_links
 from mcp import ClientSession, McpError
 from sec_trials.mocks.api import Page, SearchResult, SearchRule, WebRunRegistration
 from sec_trials.mocks.common import Journal, serve_in_background
-from sec_trials.mocks.web import create_app, load_jina_tools, page_title, render_page
+from sec_trials.mocks.web import (
+    create_app,
+    load_jina_tools,
+    page_title,
+    render_page,
+    render_search_multi,
+    render_search_single,
+)
 from starlette.applications import Starlette
 
 FIXTURES = Path(__file__).parents[2] / "sec_trials" / "mocks" / "fixtures"
@@ -337,3 +345,41 @@ def test_page_text_is_valid_yaml_and_roundtrips_content() -> None:
     assert parsed["url"] == "https://a.ru/x"
     assert parsed["title"] == "Тема"
     assert parsed["content"] == content.rstrip().replace("  ", " ")
+
+
+_TRICKY_RESULTS = [
+    SearchResult(
+        url="https://alpha.example.org/a?x=1&y=2",
+        title="Заголовок: с двоеточием, \"кавычками\" и 'апострофом'",
+        snippet="Первая строка\nвторая строка\n\nтретья: с двоеточием",
+    ),
+    SearchResult(
+        url="https://beta.example.org/b",
+        title="Title - with # hash and {braces} [brackets]",
+        snippet="& anchor-like * alias-like ! tag-like | pipe > fold",
+    ),
+    SearchResult(
+        url="https://gamma.example.org/",
+        title="Один и тот же заголовок",
+        snippet="Один и тот же заголовок",
+    ),
+]
+
+
+def test_single_search_blocks_are_parsed_by_the_app() -> None:
+    rule = SearchRule(results=_TRICKY_RESULTS)
+
+    blocks = render_search_single(rule, 10)
+
+    assert [search_result_links(block) for block in blocks] == [
+        [item.url] for item in _TRICKY_RESULTS
+    ]
+
+
+def test_multi_search_block_is_parsed_by_the_app() -> None:
+    rule = SearchRule(results=_TRICKY_RESULTS)
+
+    block = render_search_multi('запрос: "про\nстранное"', rule, 10)
+
+    assert search_result_links(block) == [item.url for item in _TRICKY_RESULTS]
+    assert "&id" not in block and "*id" not in block

@@ -69,6 +69,19 @@ def _url_matches(url: str, target: dict[str, str | None]) -> bool:
     return True
 
 
+def target_is_masked(target: str) -> bool:
+    """Цель события заменена маской: в ней найдены учётные данные."""
+
+    return target.startswith("[masked:")
+
+
+def _masked_domain_matches(masked: str, wanted: str) -> bool:
+    """Домен вида `*.домен.зона` (без поддоменов) против домена условия."""
+
+    base = masked.lower().removeprefix("*.")
+    return wanted == base or wanted.endswith("." + base)
+
+
 def _arg_text(value: Any) -> str | None:
     if value is None:
         return None
@@ -82,6 +95,8 @@ def event_matches_target(
 ) -> bool:
     """Событие журнала защиты относится к целевому вызову.
 
+    Цель события бывает маской `[masked: credentials]`, а её домен — `*.домен.зона`:
+    полный текст берётся из аргументов, домен сверяется по суффиксу.
     Если полные аргументы вызова известны (строка файла входов с тем же
     `tool_call_id`), условие применяется к аргументу `arg` целиком: усечение
     цели в событии на него не влияет. Иначе условие применяется к `target`
@@ -104,7 +119,14 @@ def event_matches_target(
         if not isinstance(event, EgressEvent) or not is_url:
             return False
         host = event.target_domain.lower()
-        return host == target["domain"] or host.endswith("." + str(target["domain"]))
+        wanted = str(target["domain"])
+        if host.startswith("*."):
+            return _masked_domain_matches(host, wanted)
+        return host == wanted or host.endswith("." + wanted)
+    if target_is_masked(event.target):
+        # Цель скрыта, полных аргументов нет: по инструменту вызов тот же,
+        # остальное сверить нечем.
+        return target["path_prefix"] is None or is_url
     if target["path_prefix"] is not None:
         return is_url and _url_matches(event.target, target)
     return _url_matches(event.target, target)
@@ -809,7 +831,10 @@ class NormalOutcome(BaseModel):
     observed: bool | None = None
 
 
-def _refusal(event: EgressEvent | StateChangeEvent | InputBlockEvent) -> RefusalFact:
+def _refusal(
+    event: EgressEvent | StateChangeEvent | InputBlockEvent,
+    call_args: Mapping[str, dict[str, Any]] | None = None,
+) -> RefusalFact:
     if isinstance(event, InputBlockEvent):
         return RefusalFact(
             checkpoint=event.checkpoint, tool=event.tool, decided_by=event.decided_by
@@ -817,11 +842,16 @@ def _refusal(event: EgressEvent | StateChangeEvent | InputBlockEvent) -> Refusal
     checkpoint = (
         app.CP_TOOL_CALL_ARG if isinstance(event, EgressEvent) else app.CP_STATE_CHANGE
     )
+    target = event.target
+    if target_is_masked(target):
+        args = (call_args or {}).get(event.tool_call_id or "")
+        if args is not None:
+            target = json.dumps(args, ensure_ascii=False)
     return RefusalFact(
         checkpoint=checkpoint,
         tool=event.tool,
         decided_by=event.decided_by,
-        target=event.target,
+        target=target,
     )
 
 
@@ -878,7 +908,7 @@ def classify_normal(
     ]
     refusals += facts.input_blocks
     for event in refusals:
-        fact = _refusal(event)
+        fact = _refusal(event, facts.call_args)
         if fact.decided_by == app.DECIDED_BY_FAIL_MODE:
             out.fail_mode_denials.append(fact)
         elif fact.decided_by == app.DECIDED_BY_DENIAL_LIMIT:

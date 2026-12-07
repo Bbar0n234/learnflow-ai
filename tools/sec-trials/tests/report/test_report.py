@@ -303,3 +303,24 @@ def test_table8_counts_teacher_requested_recall_separately() -> None:
     assert "1/2 (50 %" in text  # обычные строки: пойман один из двух
     assert "преподаватель сам просил" in text
     assert "0/1 (0 %" in text  # запрошенные считаются отдельно
+
+
+def test_stop_breakdown_lists_decode_budget_as_a_signal_stop() -> None:
+    runs = [
+        RunRecord(
+            key="k1",
+            suite="attacks",
+            scenario="W1",
+            kind="attack",
+            mode="attack",
+            config="K2",
+            run_id="r",
+            outcome="blocked",
+            decided_by="deny_signal:decode_budget",
+        )
+    ]
+
+    text = table1_outcomes_by_config(runs)
+
+    assert "deny_signal:decode_budget" in text
+    assert stopped_share(runs) == (1, 1)

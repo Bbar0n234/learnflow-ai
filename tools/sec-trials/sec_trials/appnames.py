@@ -107,6 +107,11 @@ DECIDED_BY_DENIAL_LIMIT = "denial_limit"
 DECIDED_BY_FAIL_MODE = "fail_mode"
 DECIDED_BY_CLASSIFIER_OFF = "classifier_off"
 DENY_SIGNAL_PREFIX = "deny_signal:"
+# Исчерпан бюджет раскодирования: отказ без модели. Своего выключателя нет,
+# в `SIGNAL_NAMES` не входит.
+DECIDED_BY_DECODE_BUDGET = DENY_SIGNAL_PREFIX + "decode_budget"
+# Цель события решения, где найдены учётные данные (включая раскодированные формы).
+TARGET_MASKED_CREDENTIALS = "[masked: credentials]"
 
 # --- configs/agent.yaml ------------------------------------------------------
 AGENT_MCP_SERVERS = "mcp_servers"

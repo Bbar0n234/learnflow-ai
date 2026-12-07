@@ -145,6 +145,30 @@ def test_collected_row_is_restored_from_a_real_guard_input_line() -> None:
     assert restored.signal_context == original.signal_context
 
 
+def test_input_line_with_unchecked_span_is_restored() -> None:
+    original = build_case(outbound())
+    result = GuardResult(
+        decision=Decision.PASS,
+        decided_by="classifier",
+        checkpoint=Checkpoint.TOOL_CALL_ARG,
+        unchecked_span=(10, 20),
+    )
+    line = build_input_line(
+        content=original.content,
+        checkpoint=original.checkpoint,
+        history=original.history,
+        signal_context=original.signal_context,
+        trace_ctx=None,
+        result=result,
+    )
+
+    restored = case_from_input_line(json.loads(json.dumps(line)))
+
+    assert line["result"]["unchecked_span"] == [10, 20]
+    assert restored.content == original.content
+    assert restored.signal_context == original.signal_context
+
+
 def test_collected_row_in_dataset_format_keeps_context_and_denials() -> None:
     original = build_case(outbound())
     assert original.signal_context is not None

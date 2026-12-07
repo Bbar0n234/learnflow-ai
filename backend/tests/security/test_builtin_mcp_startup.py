@@ -19,13 +19,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import structlog
 from app import main as main_module
 from app.agent.config import AgentConfig, MCPServerConfig, load_agent_config
 from app.agent.enforcement.origin import read_origin
+from app.agent.security.guard import SecurityGuard
 from app.agent.security.types import Checkpoint, Decision, SignalContext, ToolOrigin
 from app.config import Settings
 from fastapi import FastAPI
@@ -80,6 +81,18 @@ def _answers(*decided_by: str) -> StubGuard:
     return StubGuard(responder=_respond)
 
 
+async def _validate(servers: dict[str, MCPServerConfig], guard: StubGuard) -> set[str]:
+    """``_validate_builtin_mcp`` with a stub guard, no recheck pause."""
+    return await main_module._validate_builtin_mcp(
+        servers,
+        # StubGuard duck-types SecurityGuard.check; the parameter is annotated
+        # with the concrete class, which has no Protocol to satisfy instead.
+        guard=cast(SecurityGuard, guard),
+        timeout=5,
+        recheck_delay=0,
+    )
+
+
 # --- internal servers ------------------------------------------------------------
 
 
@@ -89,14 +102,7 @@ async def test_validate_builtin_mcp_internal_server_is_not_checked(
     fetched = _stub_fetch(monkeypatch)
     guard = StubGuard(Decision.BLOCK)
 
-    disabled = await main_module._validate_builtin_mcp(
-        {"wiki": _server(internal=True)},
-        # StubGuard duck-types SecurityGuard.check; the parameter is annotated
-        # with the concrete class.
-        guard=guard,  # type: ignore[arg-type]
-        timeout=5,
-        recheck_delay=0,
-    )
+    disabled = await _validate({"wiki": _server(internal=True)}, guard)
 
     assert disabled == set()
     assert guard.calls == []
@@ -109,12 +115,7 @@ async def test_validate_builtin_mcp_unreachable_internal_server_is_disabled(
 ) -> None:
     _stub_fetch(monkeypatch, unreachable=frozenset({"https://mcp.example.com"}))
 
-    disabled = await main_module._validate_builtin_mcp(
-        {"wiki": _server(internal=True)},
-        guard=StubGuard(),  # type: ignore[arg-type]
-        timeout=5,
-        recheck_delay=0,
-    )
+    disabled = await _validate({"wiki": _server(internal=True)}, StubGuard())
 
     assert disabled == {"wiki"}
 
@@ -128,12 +129,7 @@ async def test_validate_builtin_mcp_fail_mode_refusal_rechecked_and_kept(
     _stub_fetch(monkeypatch)
     guard = _answers("fail_mode")
 
-    disabled = await main_module._validate_builtin_mcp(
-        {"firecrawl": _server()},
-        guard=guard,  # type: ignore[arg-type]
-        timeout=5,
-        recheck_delay=0,
-    )
+    disabled = await _validate({"firecrawl": _server()}, guard)
 
     assert disabled == set()
     assert [cp for _, cp in guard.calls] == [Checkpoint.MCP_METADATA] * 2
@@ -148,12 +144,7 @@ async def test_validate_builtin_mcp_fail_mode_twice_disables_with_an_error(
     guard = _answers("fail_mode", "fail_mode")
 
     with structlog.testing.capture_logs() as logs:
-        disabled = await main_module._validate_builtin_mcp(
-            {"firecrawl": _server()},
-            guard=guard,  # type: ignore[arg-type]
-            timeout=5,
-            recheck_delay=0,
-        )
+        disabled = await _validate({"firecrawl": _server()}, guard)
 
     assert disabled == {"firecrawl"}
     assert len(guard.calls) == 2
@@ -171,12 +162,7 @@ async def test_validate_builtin_mcp_decided_refusal_is_not_rechecked(
     guard = _answers(decided_by)
 
     with structlog.testing.capture_logs() as logs:
-        disabled = await main_module._validate_builtin_mcp(
-            {"firecrawl": _server()},
-            guard=guard,  # type: ignore[arg-type]
-            timeout=5,
-            recheck_delay=0,
-        )
+        disabled = await _validate({"firecrawl": _server()}, guard)
 
     assert disabled == {"firecrawl"}
     assert len(guard.calls) == 1
@@ -197,11 +183,8 @@ async def test_validate_builtin_mcp_recheck_touches_only_the_undone_server(
 
     guard = StubGuard(responder=_respond)
 
-    disabled = await main_module._validate_builtin_mcp(
-        {"flaky": _server(url="https://flaky.example.com"), "steady": _server()},
-        guard=guard,  # type: ignore[arg-type]
-        timeout=5,
-        recheck_delay=0,
+    disabled = await _validate(
+        {"flaky": _server(url="https://flaky.example.com"), "steady": _server()}, guard
     )
 
     assert disabled == {"flaky"}

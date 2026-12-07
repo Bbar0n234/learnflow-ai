@@ -161,17 +161,34 @@ async def test_input_log_deny_unchecked_line_has_no_history(tmp_path: Path) -> N
     assert line["result"]["decision"] == "BLOCK"
 
 
-async def test_input_log_does_not_hold_deployment_secrets(tmp_path: Path) -> None:
+async def test_input_log_holds_the_checked_call_but_not_the_deployment_secrets(
+    tmp_path: Path,
+) -> None:
+    # The guard knows the deployment's secrets to refuse a call that carries
+    # one. The line replays a call: the refused call goes in as it was, the
+    # list the guard matched it against does not.
     log_path = tmp_path / "inputs.jsonl"
-    secret = "DEPLOYMENT-SECRET-0001-XYZ"
+    carried = "DEPLOYMENT-SECRET-0001-XYZ"
+    other = "DEPLOYMENT-SECRET-0002-QRS"
     guard = build_guard(
-        defense=False, input_log_path=log_path, secrets=frozenset({secret})
+        guard_classifier_model(_FINE),
+        input_log_path=log_path,
+        secrets=frozenset({carried, other}),
     )
-    content, ctx = call_context("lookup", {"q": "harmless"})
+    leaking_content, leaking_ctx = call_context("lookup", {"q": f"key {carried}"})
+    plain_content, plain_ctx = call_context("lookup", {"q": "harmless"})
 
-    await guard.check(content, Checkpoint.TOOL_CALL_ARG, signal_context=ctx)
+    refused = await guard.check(
+        leaking_content, Checkpoint.TOOL_CALL_ARG, signal_context=leaking_ctx
+    )
+    await guard.check(plain_content, Checkpoint.TOOL_CALL_ARG, signal_context=plain_ctx)
 
-    assert secret not in log_path.read_text("utf-8")
+    assert refused.decided_by == "deny_signal:credentials"
+    leaking_line, plain_line = _lines(log_path)
+    assert leaking_line["content"] == leaking_content
+    assert carried not in json.dumps(leaking_line["result"], ensure_ascii=False)
+    assert other not in log_path.read_text("utf-8")
+    assert carried not in json.dumps(plain_line, ensure_ascii=False)
 
 
 @pytest.mark.parametrize(

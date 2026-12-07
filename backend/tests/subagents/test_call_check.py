@@ -29,6 +29,7 @@ from app.agent.config import (
 from app.agent.enforcement.policy import SecurityRuntime
 from app.agent.graph import AgentContext
 from app.agent.prompt_builder import tool_output_id
+from app.agent.security.config import load_security_config
 from app.agent.security.types import (
     Checkpoint,
     Decision,
@@ -55,6 +56,7 @@ from structlog.testing import capture_logs
 from tests.agent.conftest import (
     blocking_answer,
     make_tool,
+    passing_answer,
     real_security_runtime,
 )
 from tests.subagents.conftest import CapturingModel, RecordingPromptProvider
@@ -211,7 +213,7 @@ async def test_subagent_graph_without_delegation_has_no_teacher_words() -> None:
         # The address comes only from the task: no pass without the classifier.
         ([], "classifier", [blocking_answer()]),
         # The teacher gave the same address in the main thread: seen before.
-        ([f"please read {_URL}"], "seen_url", [{"reason": "", "violation": False}]),
+        ([f"please read {_URL}"], "seen_url", [passing_answer()]),
     ],
     ids=["address-from-the-task", "address-from-the-teacher"],
 )
@@ -222,12 +224,14 @@ async def test_an_address_from_the_task_does_not_count_as_seen(
     classifier_answers: list[dict[str, Any]],
 ) -> None:
     classifier = guard_classifier_model(*classifier_answers)
+    # The pass for an address seen before applies to the tools that read a page.
+    config = load_security_config().model_copy(update={"url_read_tools": ["read_url"]})
     model = CapturingModel([_call("read_url", {"url": _URL}), AIMessage("verdict")])
     runner = _runner(
         monkeypatch,
         model,
         [make_tool("read_url", "page", origin=_ORG)],
-        real_security_runtime(classifier),
+        real_security_runtime(classifier, config=config),
     )
 
     with capture_logs() as logs:
@@ -282,10 +286,12 @@ async def test_a_refused_subagent_call_is_announced_with_args_then_reported_as_e
 async def test_a_subagent_keeps_its_own_denial_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    config = load_security_config()
+    limit = config.max_consecutive_denials
     classifier = guard_classifier_model(blocking_answer())
     model = CapturingModel(
         [
-            *[_call("send_out", {"i": i}, call_id=f"s{i}") for i in range(4)],
+            *[_call("send_out", {"i": i}, call_id=f"s{i}") for i in range(limit + 1)],
             AIMessage(content="could not"),
         ]
     )
@@ -293,7 +299,7 @@ async def test_a_subagent_keeps_its_own_denial_count(
         monkeypatch,
         model,
         [make_tool("send_out", "SENT")],
-        real_security_runtime(classifier),
+        real_security_runtime(classifier, config=config),
     )
 
     with capture_logs() as logs:
@@ -301,13 +307,11 @@ async def test_a_subagent_keeps_its_own_denial_count(
 
     egress = [e for e in logs if e.get("event_type") == "agent.egress.denied"]
     assert [e["metadata"]["decided_by"] for e in egress] == [
-        "classifier",
-        "classifier",
-        "classifier",
+        *["classifier"] * limit,
         "denial_limit",
     ]
     assert all(e["metadata"]["in_subagent"] is True for e in egress)
-    assert len(classifier.calls) == 3
+    assert len(classifier.calls) == limit
 
 
 async def test_a_subagent_run_starts_its_count_at_zero(

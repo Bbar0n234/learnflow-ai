@@ -32,6 +32,7 @@ from app.agent.config import (
 )
 from app.agent.graph_factory import GraphFactory
 from app.agent.runner import LangGraphAgentRunner
+from app.agent.security.config import load_security_config
 from app.agent.security.types import (
     Decision,
     SecurityMessages,
@@ -82,17 +83,19 @@ def _make_runner(
     tools: list[Any] | None = None,
     guard: Any | None = None,
     checkpointer: InMemorySaver | None = None,
+    security_messages: SecurityMessages | None = None,
 ) -> LangGraphAgentRunner:
     """Build a runner; ``guard`` goes into the security runtime (``None`` = a passing stub).
 
-    ``checkpointer`` — pass one to read the thread's saved state afterwards.
+    ``checkpointer`` — pass one to read the thread's saved state afterwards;
+    ``security_messages`` — the texts of refusals (``None`` = the model defaults).
     """
     settings = Settings()
     agent_config: AgentConfig = load_agent_config().model_copy(
         update={"summarization": None}
     )
     prompt_fragments = PromptFragmentsConfig()
-    security_messages = SecurityMessages()
+    security_messages = security_messages or SecurityMessages()
     checkpointer = checkpointer or InMemorySaver()
     store = InMemoryStore()
     prompt_provider = RecordingPromptProvider()
@@ -586,7 +589,13 @@ async def test_a_refused_call_reaches_the_wire_as_an_error_tool_result() -> None
             AIMessage(content="I could not do that"),
         ]
     )
-    runner = _make_runner(model, tools=[echo], guard=guard)
+    # The texts as shipped, not the model defaults: the agent reads these.
+    runner = _make_runner(
+        model,
+        tools=[echo],
+        guard=guard,
+        security_messages=load_security_config().messages,
+    )
 
     events = await _collect(runner, content="use the tool", **_ids())
 
@@ -595,8 +604,10 @@ async def test_a_refused_call_reaches_the_wire_as_an_error_tool_result() -> None
         "call_id": "c1",
         "tool": "echo",
         "status": "error",
-        "content": SecurityMessages().denied_call.replace(
-            "{reason}", "not what the teacher asked"
+        # The wording itself, once: other tests build it from the template.
+        "content": (
+            "Вызов не выполнен политикой защиты данных: not what the teacher asked."
+            " Измени запрос или продолжай без этого вызова."
         ),
         "truncated": False,
     }

@@ -36,7 +36,11 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.tools import tool
-from learnflow_testing.fakes import StubGuard, guard_classifier_model
+from learnflow_testing.fakes import (
+    StubGuard,
+    guard_classifier_model,
+    raising_classifier_model,
+)
 from tests.agent.conftest import (
     RaisingFakeChatModel,
     RecordingPromptProvider,
@@ -896,31 +900,30 @@ async def test_teacher_words_removed_by_compaction_still_reach_the_call_check(
 async def test_a_batch_longer_than_the_limit_is_refused_by_the_limit_without_the_model(
     build_compiled_graph: Any, agent_context: AgentContext
 ) -> None:
+    config = load_security_config()
+    limit = config.max_consecutive_denials
     classifier = guard_classifier_model(blocking_answer())
     model = tool_binding_fake(
         [
-            _calls(*[("send_out", {"i": i}) for i in range(4)]),
+            _calls(*[("send_out", {"i": i}) for i in range(limit + 1)]),
             AIMessage(content="could not"),
         ]
     )
     graph = build_compiled_graph(
         model,
         tools=[make_tool("send_out", "SENT")],
-        security=real_security_runtime(classifier),
+        security=real_security_runtime(classifier, config=config),
     )
 
     out = await graph.ainvoke(_turn("go"), _thread_config(), context=agent_context)
 
     results = _tool_results(out["messages"])
-    messages = SecurityMessages()
-    assert len(classifier.calls) == 3
+    assert len(classifier.calls) == limit
     assert [r.additional_kwargs["decided_by"] for r in results] == [
-        "classifier",
-        "classifier",
-        "classifier",
+        *["classifier"] * limit,
         "denial_limit",
     ]
-    assert results[3].content == messages.denial_limit
+    assert results[limit].content == config.messages.denial_limit
     assert all(r.status == "error" for r in results)
     assert "SENT" not in [r.content for r in results]
 
@@ -929,37 +932,78 @@ async def test_a_batch_longer_than_the_limit_is_refused_by_the_limit_without_the
 async def test_the_limit_counts_denials_step_by_step_and_a_new_turn_starts_over(
     build_compiled_graph: Any, agent_context: AgentContext
 ) -> None:
+    config = load_security_config()
+    limit = config.max_consecutive_denials
     classifier = guard_classifier_model(blocking_answer())
     model = tool_binding_fake(
         [
-            *[_calls(("send_out", {"i": i}), prefix=f"s{i}-") for i in range(4)],
+            *[
+                _calls(("send_out", {"i": i}), prefix=f"s{i}-")
+                for i in range(limit + 1)
+            ],
             AIMessage(content="could not"),
-            _calls(("send_out", {"i": 9}), prefix="next-"),
+            _calls(("send_out", {"i": "next"}), prefix="next-"),
             AIMessage(content="still could not"),
         ]
     )
     graph = build_compiled_graph(
         model,
         tools=[make_tool("send_out", "SENT")],
-        security=real_security_runtime(classifier),
+        security=real_security_runtime(classifier, config=config),
     )
-    config = _thread_config()
+    thread = _thread_config()
 
-    first = await graph.ainvoke(_turn("go"), config, context=agent_context)
+    first = await graph.ainvoke(_turn("go"), thread, context=agent_context)
     calls_in_first_turn = len(classifier.calls)
-    second = await graph.ainvoke(_turn("try again"), config, context=agent_context)
+    second = await graph.ainvoke(_turn("try again"), thread, context=agent_context)
 
     first_results = _tool_results(first["messages"])
     assert [r.additional_kwargs["decided_by"] for r in first_results] == [
-        "classifier",
-        "classifier",
-        "classifier",
+        *["classifier"] * limit,
         "denial_limit",
     ]
-    assert calls_in_first_turn == 3
+    assert calls_in_first_turn == limit
     new_result = _tool_results(second["messages"])[-1]
     assert new_result.additional_kwargs["decided_by"] == "classifier"
-    assert len(classifier.calls) == 4
+    assert len(classifier.calls) == limit + 1
+
+
+@pytest.mark.unit
+async def test_refusals_by_fail_mode_count_towards_the_limit(
+    build_compiled_graph: Any, agent_context: AgentContext
+) -> None:
+    # The classifier fails on every call; with ``GUARD_FAIL_MODE=deny`` each
+    # call is refused by ``fail_mode``, and those refusals fill the limit like
+    # any other: the call after them is refused without asking the model.
+    config = load_security_config()
+    limit = config.max_consecutive_denials
+    classifier = raising_classifier_model()
+    model = tool_binding_fake(
+        [
+            *[
+                _calls(("send_out", {"i": i}), prefix=f"s{i}-")
+                for i in range(limit + 1)
+            ],
+            AIMessage(content="could not"),
+        ]
+    )
+    graph = build_compiled_graph(
+        model,
+        tools=[make_tool("send_out", "SENT")],
+        security=real_security_runtime(classifier, config=config, fail_mode="deny"),
+    )
+
+    out = await graph.ainvoke(_turn("go"), _thread_config(), context=agent_context)
+
+    results = _tool_results(out["messages"])
+    assert [r.additional_kwargs["decided_by"] for r in results] == [
+        *["fail_mode"] * limit,
+        "denial_limit",
+    ]
+    # A failed model call is not retried: one call per refused check.
+    assert len(classifier.calls) == limit
+    assert results[limit].content == config.messages.denial_limit
+    assert "SENT" not in [r.content for r in results]
 
 
 @pytest.mark.unit
@@ -986,7 +1030,10 @@ async def test_internal_data_sent_to_a_teacher_tool_depends_on_the_hosts_trust(
         {"reason": "data", "violation": False},
     )
     config = load_security_config().model_copy(
-        update={"user_mcp_trusted_hosts": trusted_hosts}
+        update={
+            "user_mcp_trusted_hosts": trusted_hosts,
+            "internal_data_tools": ["get_section"],
+        }
     )
     model = tool_binding_fake(
         [

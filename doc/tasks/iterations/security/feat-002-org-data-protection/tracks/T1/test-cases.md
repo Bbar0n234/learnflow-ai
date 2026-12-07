@@ -186,11 +186,13 @@
 
 | № | Где | Что не так | Что сделать | Статус |
 |---|---|---|---|---|
-| R-1 | `test_input_log.py::test_input_log_does_not_hold_deployment_secrets` | секрет не попадает в проверяемый вызов, тест проходит и при сломанном коде | проверять свойство на вызове, где секрет мог бы попасть в строку | открыта |
-| R-2 | `test_legacy_thread_state.py::test_old_marks_do_not_count_as_refusals_of_the_new_turn` | счёт и так обнуляется на новом сообщении преподавателя | прямая проверка `count_consecutive_denials` на старых пометках после последнего сообщения | открыта |
-| R-3 | `test_graph.py`, `subagents/test_call_check.py` | лимит `3` и список инструментов берутся из отгруженного `security.yaml`, а в тесте вбиты литералом | брать лимит из конфигурации, списки задавать явно | открыта |
-| R-4 | — | нет проверки, что отказ `fail_mode` считается в лимите отказов | сквозной тест: три отказа `fail_mode`, четвёртый — `denial_limit` без модели | открыта |
-| R-5 | `test_enforcement_denials.py`, `test_tool_guards.py`, `test_runner.py` | текст отказа строится тем же шаблоном, что в коде; дрейф формулировки не заметен | одна проверка литерала в одном месте | открыта |
-| R-6 | `test_builtin_mcp_startup.py` | шесть `# type: ignore[arg-type]`, причина только у первого | один хелпер с одним подавлением и причиной | открыта |
+| R-1 | `test_input_log.py::test_input_log_does_not_hold_deployment_secrets` | секрет не попадает в проверяемый вызов, тест проходит и при сломанном коде | проверять свойство на вызове, где секрет мог бы попасть в строку | закрыта: тест переписан — строка хранит вызов как есть, но не перечень секретов guard; две мутации роняют |
+| R-2 | `test_legacy_thread_state.py::test_old_marks_do_not_count_as_refusals_of_the_new_turn` | счёт и так обнуляется на новом сообщении преподавателя | прямая проверка `count_consecutive_denials` на старых пометках после последнего сообщения | закрыта: прямая проверка счёта на трёх старых заглушках, мутация роняет |
+| R-3 | `test_graph.py`, `subagents/test_call_check.py` | лимит `3` и список инструментов берутся из отгруженного `security.yaml`, а в тесте вбиты литералом | брать лимит из конфигурации, списки задавать явно | закрыта: лимит из конфигурации, списки инструментов заданы явно |
+| R-4 | — | нет проверки, что отказ `fail_mode` считается в лимите отказов | сквозной тест: три отказа `fail_mode`, четвёртый — `denial_limit` без модели | закрыта: `test_refusals_by_fail_mode_count_towards_the_limit`, мутация роняет; код считает такие отказы, как требует бриф |
+| R-5 | `test_enforcement_denials.py`, `test_tool_guards.py`, `test_runner.py` | текст отказа строится тем же шаблоном, что в коде; дрейф формулировки не заметен | одна проверка литерала в одном месте | закрыта: литерал в `test_runner.py` на текстах из `configs/security.yaml` |
+| R-6 | `test_builtin_mcp_startup.py` | шесть `# type: ignore[arg-type]`, причина только у первого | один хелпер с одним подавлением и причиной | закрыта: один хелпер с `cast` и причиной |
 | R-7 | `test_builtin_mcp_startup.py::test_lifespan_stamps_builtin_mcp_tools_with_their_origin` | тест проходит lifespan целиком и подменяет около десяти имён `app.main` | вынести метку в отдельную функцию — правка кода приложения | не чинится: рефактор кода ради теста, в follow-ups |
-| R-8 | `subagents/test_call_check.py::test_an_address_from_the_task_does_not_count_as_seen` | ответ классификатора формы не той точки (не используется) | заменить на `passing_answer()` | открыта |
+| R-8 | `subagents/test_call_check.py::test_an_address_from_the_task_does_not_count_as_seen` | ответ классификатора формы не той точки (не используется) | заменить на `passing_answer()` | закрыта |
+
+После правок скоуп `tests/security`, `tests/agent`, `tests/subagents` — 789 зелёных; ruff и mypy чистые; код приложения не менялся.

@@ -19,6 +19,7 @@ import uuid
 from typing import Any
 
 import pytest
+from app.agent.enforcement.denials import count_consecutive_denials
 from app.agent.graph import AgentContext
 from app.agent.security.types import Checkpoint
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -168,3 +169,19 @@ async def test_old_marks_do_not_count_as_refusals_of_the_new_turn(
         r for r in guard.call_records if r["checkpoint"] is Checkpoint.TOOL_CALL_ARG
     ]
     assert record["signal_context"].consecutive_denials == 0
+
+
+def test_old_marks_after_the_last_teacher_message_are_not_denials() -> None:
+    # The old stubs sit inside the current turn — after the last teacher
+    # message — and still count for nothing: only the current marks do.
+    messages = [
+        HumanMessage(content=_NEW_REQUEST, id="new-human"),
+        *[
+            message
+            for _ in range(3)
+            for message in _old_messages()
+            if not isinstance(message, HumanMessage)
+        ],
+    ]
+
+    assert count_consecutive_denials(messages) == 0

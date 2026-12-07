@@ -249,6 +249,9 @@
 
 ## Follow-ups
 
+- Метка происхождения встроенных MCP-инструментов ставится внутри lifespan; тест на неё подменяет около десяти имён `app.main` (находка ревью тестов R-7). Вынести метку в отдельную функцию.
+- В брифе текст отказа приведён без конечной точки, в `configs/security.yaml` — с точкой; тест закрепляет вариант конфига.
+
 - У событий `agent.guard.input.*` уровень лога `warning`, а поле `severity="critical"` (`backend/app/agent/security/events.py`); план пишет рядом «(warning)». Так было и до итерации — вопрос архитектору.
 - Хелперы тестов (`make_tool`, `real_security_runtime`, `build_guard`, `blocking_answer`, `passing_answer`) лежат в `conftest.py` двух директорий; при желании перенести в `packages/testing`.
 

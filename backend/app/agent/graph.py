@@ -27,7 +27,6 @@ from app.agent.security.types import SecurityMessages
 from app.agent.stream_events import make_tool_result_reporter
 from app.agent.tool_guards import (
     execute_tools_guarded,
-    guard_tool_call_args,
     handle_tool_error,
 )
 from app.agent.tools.ks_helpers import build_namespace, format_index
@@ -264,12 +263,6 @@ def build_graph(
         response, _ = await _invoke_llm(bound_model, [system, *llm_messages])
         response.additional_kwargs["created_at"] = datetime.now(UTC).isoformat()
 
-        # 5. Post-guard: TOOL_CALL_ARG — check serialized tool_call args.
-        if security_guard is not None:
-            response = await guard_tool_call_args(
-                response, security_guard, runtime.context.canary_token, list(messages)
-            )
-
         return {"messages": [*result_prefix, response]}
 
     tool_node = ToolNode(tools, handle_tool_errors=handle_tool_error)
@@ -277,9 +270,8 @@ def build_graph(
     async def tools_node(state: MessagesState, runtime: Runtime[AgentContext]) -> Any:
         """``ToolNode`` + the TOOL_RESULT guard + the report, as one node named ``tools``.
 
-        The node keeps its name because ``tools_condition`` (routing) and
-        ``StreamEventMapper``'s pending-call ledger (``"tools" in data``)
-        address it by that name.
+        The node keeps its name because ``tools_condition`` (routing) addresses
+        it by that name.
 
         It also *reports* every result it checks, on this run's own writer —
         the same mechanism the subagent uses for its nested calls. That is not

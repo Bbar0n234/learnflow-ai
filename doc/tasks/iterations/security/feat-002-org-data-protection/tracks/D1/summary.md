@@ -4,11 +4,13 @@
 
 ## TL;DR
 
-Выполнена фаза D1.1 (проверки сообщения и ответа); D1.2–D1.4 впереди.
+Выполнены фазы D1.1 (проверки сообщения и ответа) и D1.2 (проверка аргументов в узле агента, пометки скрытых сообщений); D1.3–D1.4 впереди.
 
 - Удалён `RuntimeSecurityEnforcer` (`app/agent/runtime_security.py`) и всё, что он порождал в раннере: проверка `user_input` до графа, потоковая проверка хвоста, проверка ответа в конце, пара `final_output_review_*`, пост-проверка `inspect_in_graph`, все `security_block`.
 - Из `AgentRunSpan` и `AgentRunTracer` убраны `score`, `finalize_blocked`, `record_mid_stream_hit` и параметр `security_messages`; из `CheckpointHistory` — `latest_redaction` и `InGraphSecurityHit`.
 - Из `Checkpoint` убраны `USER_INPUT` и `FINAL_OUTPUT`, из `security.yaml` — одноимённые пункты; автозаголовок стартует сразу, без ожидания «прошедшего» события.
+- `guard_tool_call_args` и срез вызовов удалены вместе с `StreamEventMapper`, `event_mapper_factory` и режимом `"updates"` в раннере; SSE `tool_call_cancelled` больше не шлётся.
+- Пометки `security_redacted`, `original_detection_layer` и текст `redacted_user_facing` сняты, поле `redacted` убрано из API истории. Заглушка результата инструмента осталась, но без флагов; тред не блокируется.
 - Отступлений от плана нет; решения сверх плана — в разделе «Решения сверх брифа».
 
 ## Что реализовано по фазам
@@ -28,6 +30,14 @@
 - `make test-contracts`: 72 passed;
 - grep фазы по `backend/app`, `backend/tests`, `configs`, `packages` пуст (`security_blocked` в нём не встречается, он уходит в D1.3).
 
+### D1.2
+
+Код: `tool_guards.py` (удалены `guard_tool_call_args`, раннее возвращение по `security_redacted` и флаги на заглушке), `graph.py`, `subagents/graph.py`, `stream_events.py` (класс `StreamEventMapper` удалён, `TokenChunkMapper` остался), `runner.py` (без `event_mapper_factory`, `note_call_announced`, ветки и режима `updates`), `main.py`, `checkpoint_history.py` (без параметра `security_messages` и веток `security_redacted`), `SecurityMessages` и `security.yaml` (без `redacted_user_facing`), `Message`, `MessageOut`, `routes/chats.py` (без поля `redacted`).
+
+Тесты: удалены сценарии среза вызовов, подмены текста истории и `tool_call_cancelled`, тесты маппера в `test_stream_events.py`; в `test_graph.py` последовательности точек без `TOOL_CALL_ARG`; флаги на заглушке заменены на `additional_kwargs == {}`. Ассерты про заглушку и очистку невидимых символов не ослаблены.
+
+Проверки фазы (все с `UV_FROZEN=1`): `make check` зелёный; бэкенд 1410 passed, 1 deselected; siem-service 21; executor 102; контракты 72; grep фазы пуст.
+
 ## Решения и обоснования
 
 ### D1.1
@@ -37,6 +47,13 @@
 - **`_NoOpSpan.score_trace` удалён** вместе с `score`: единственный вызывающий ушёл.
 - **`last_message_id` в раннере удалён.** Его читал только enforcer, остаток стал бы мёртвой переменной (F841).
 - **`Checkpoint.USER_INPUT` и `FINAL_OUTPUT` как «произвольная точка» в тестах** (`test_guard`, `test_classifier`, `test_observer`, `canary/test_llm_seam_canary`) заменены на `TOOL_RESULT` (входящая) и `TOOL_CALL_ARG` (исходящая). Направление и конфиг этих точек сохранены, смысл ассертов прежний. Эти файлы в перечне плана не названы, но без правки не собирались.
+
+### D1.2
+
+- **`StreamEventMapper` удалён целиком** (решение 1 плана): без `tool_call_cancelled` его `updates()` всегда возвращал пустой список. Вариант «оставить пустой класс» отвергнут как мёртвый код.
+- **`Message.redacted`, `MessageOut.redacted` и передача в `routes/chats.py` убраны** (решение 2 плана): поле выставлялось только ветками `security_redacted`. Фронтенд читает его как необязательное, поэтому отсутствие поля равно `false`.
+- **`canary_token` остался в сигнатурах** `guard_tool_result`, `execute_tools_guarded` и раннера: canary уходит в D1.4, и его читают до последней фазы.
+- **Тест `test_sanitizing_does_not_buy_a_payload_a_pass...` пока использует `FragmentDetector`**; он остаётся до D1.4. Его ассерт о заглушке сохранён.
 
 ## Решения сверх брифа
 
@@ -49,6 +66,12 @@
 5. **`test_auto_title_stream.py`: тест блокировки первого события заменён** сквозным тестом «заголовок запрошен, но за терминальным `cancelled` ничего не идёт».
 6. **Комментарии без логики** в `tool_guards.py`, `test_llm_defense_toggle.py`, `test_guard.py` переписаны: они ссылались на `runtime_security.py`.
 
+### D1.2
+
+1. Из `_ScriptedGraph` в `test_runner_stream_contract.py` убран параметр `then`: он обслуживал только удалённый тест среза вызовов.
+2. Правки `backend/tests/subagents/test_graph.py`, `subagents/conftest.py` и устаревшего комментария в `chat/conftest.py` вне перечня плана, но по сносу.
+3. Заглушка `guard_tool_result` в тестах проверяется через `additional_kwargs == {}`, а не через отсутствие отдельных ключей.
+
 ## Follow-ups
 
 Документы, которые описывают убранные механизмы (для этапа E; в D1 не правятся):
@@ -58,7 +81,11 @@
 - `doc/security/architecture.md`, `doc/tech/security-events.md`: точки `user_input`, `final_output`, события вывода.
 - `doc/tech/conventions/testing.md` § «Фейки LLM и guard»: упоминания enforcer и ожиданий `skip_classifier` / `observe` на mid-stream.
 
-Для T2: ветки `message.redacted` в `MessageItem.tsx` и поле `redacted?` в `shared/api/chats.ts` станут мёртвыми после D1.2.
+- `doc/tech/streaming.md`: событие `tool_call_cancelled`, updates-канал, `StreamEventMapper`.
+- `doc/tech/agent-runtime.md`, `doc/security/architecture.md`: проверка `tool_call_arg` в узле агента, `security_redacted`, пометки скрытых сообщений.
+- `doc/tech/conventions/testing.md` § «Фейки LLM и guard»: `SelectiveGuard` под `TOOL_CALL_ARG`.
+
+Для T2: ветки `message.redacted` в `MessageItem.tsx` и поле `redacted?` в `shared/api/chats.ts` мертвы — бэкенд поле больше не отдаёт.
 
 ## SOFA-посты
 

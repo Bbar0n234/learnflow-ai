@@ -29,10 +29,9 @@ from app.agent.checkpoint_history import CheckpointHistory
 from app.agent.config import ResolvedModelConfig, load_error_messages
 from app.agent.heartbeat import HeartbeatPacer
 from app.agent.runner import LangGraphAgentRunner
-from app.agent.security.types import SecurityMessages
 from app.agent.tracing import AgentRunTracer
 from app.services.agent_runner import StreamEvent
-from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.messages import AIMessageChunk
 from langchain_core.messages.tool import tool_call_chunk
 from langgraph.checkpoint.memory import InMemorySaver
 
@@ -46,8 +45,7 @@ class _ScriptedGraph:
 
     ``block`` models a graph stuck inside a single iteration — a long tool call
     or a subagent run — which is exactly the situation the heartbeat timer, not
-    the astream loop, is responsible for. ``then`` gives the *second* run of the
-    same runner its own script, so two consecutive turns can be told apart.
+    the astream loop, is responsible for.
     """
 
     def __init__(
@@ -55,10 +53,8 @@ class _ScriptedGraph:
         events: list[tuple[str, Any]],
         *,
         block: asyncio.Event | None = None,
-        then: list[tuple[str, Any]] | None = None,
     ) -> None:
-        self._scripts = [events] if then is None else [events, then]
-        self._runs = 0
+        self._events = events
         self._block = block
 
     async def astream(
@@ -69,9 +65,7 @@ class _ScriptedGraph:
         stream_mode: Any = None,
         context: Any = None,
     ) -> AsyncGenerator[tuple[str, Any], None]:
-        script = self._scripts[min(self._runs, len(self._scripts) - 1)]
-        self._runs += 1
-        for event in script:
+        for event in self._events:
             yield event
         if self._block is not None:
             await self._block.wait()
@@ -94,8 +88,7 @@ class _DummyResolver:
 
 
 def _make_runner(factory: _FakeFactory) -> LangGraphAgentRunner:
-    security_messages = SecurityMessages()
-    history = CheckpointHistory(InMemorySaver(), security_messages)
+    history = CheckpointHistory(InMemorySaver())
     return LangGraphAgentRunner(
         factory,  # type: ignore[arg-type]
         _DummyResolver(),  # type: ignore[arg-type]
@@ -249,42 +242,6 @@ async def test_a_custom_payload_without_a_type_is_ignored() -> None:
     assert "text_chunk" in types
 
 
-# --- token channel meets updates channel -------------------------------------
-
-
-async def test_a_call_cut_by_the_guard_is_reported_as_cancelled() -> None:
-    # The announcement lives in the token channel and the cut surfaces in the
-    # updates channel: only the runner sees both, so this is where the two are
-    # wired together. Without it the feed keeps a row spinning forever.
-    runner = _runner_for(
-        [
-            _tool_call_chunk("c1", "search_web", '{"query": "x"}'),
-            (
-                "updates",
-                {
-                    "agent": {
-                        "messages": [
-                            AIMessage(
-                                content="",
-                                additional_kwargs={"security_redacted": True},
-                            )
-                        ]
-                    }
-                },
-            ),
-        ]
-    )
-
-    events = await _collect(runner)
-
-    types = [e.type for e in events]
-    assert "tool_call_started" in types
-    assert "tool_call_args" in types
-    cancelled = [e for e in events if e.type == "tool_call_cancelled"]
-    assert [e.data for e in cancelled] == [{"call_id": "c1"}]
-    assert types.index("tool_call_started") < types.index("tool_call_cancelled")
-
-
 # --- one run's tool-call bookkeeping never reaches the next ------------------
 
 
@@ -308,40 +265,6 @@ async def test_a_later_run_announces_a_repeated_call_id_again() -> None:
         "tool_call_started",
         "tool_call_args",
     ]
-
-
-async def test_a_guard_cut_does_not_cancel_a_previous_runs_call() -> None:
-    # The mirror image on the updates side: a call left unresolved by an earlier
-    # turn must not be reported as cancelled when a *later* turn gets cut. With
-    # shared bookkeeping the second stream would carry a phantom row id its
-    # client never saw announced.
-    runner = _make_runner(
-        _FakeFactory(
-            _ScriptedGraph(
-                [_tool_call_chunk("c1", "echo", "{}")],
-                then=[
-                    (
-                        "updates",
-                        {
-                            "agent": {
-                                "messages": [
-                                    AIMessage(
-                                        content="",
-                                        additional_kwargs={"security_redacted": True},
-                                    )
-                                ]
-                            }
-                        },
-                    )
-                ],
-            )
-        )
-    )
-
-    await _collect(runner)
-    second = await _collect(runner)
-
-    assert [e.type for e in second if e.type == "tool_call_cancelled"] == []
 
 
 # --- reasoning ---------------------------------------------------------------

@@ -148,9 +148,8 @@ class InfiniteToolCallModel:
 class SelectiveGuard:
     """Stub guard returning a per-checkpoint verdict; records checkpoints seen.
 
-    Lets a test pass tool-call args through (CLEAN) while flagging the tool
-    result (INJECTION) — isolating the ``TOOL_RESULT`` redact branch from the
-    ``TOOL_CALL_ARG`` strip branch. Matches ``SecurityGuard.check`` by duck
+    Lets a test flag the tool result (INJECTION) at the ``TOOL_RESULT``
+    checkpoint while the rest stay CLEAN. Matches ``SecurityGuard.check`` by duck
     typing (tests the code's *reaction* to a verdict, never the verdict's
     quality — that is an eval concern).
     """

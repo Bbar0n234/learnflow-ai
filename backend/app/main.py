@@ -47,7 +47,6 @@ from app.agent.security.detectors.base import DeterministicDetector
 from app.agent.security.guard import SecurityGuard
 from app.agent.security.observer import GuardObserver
 from app.agent.security.types import Checkpoint, Verdict
-from app.agent.stream_events import StreamEventMapper
 from app.agent.subagents import SubagentRunner
 from app.agent.tools import (
     make_execution_tools,
@@ -672,7 +671,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.llm_defense_enabled and not settings.canary_secret:
             logger.warning("CANARY_SECRET not configured, canary protection disabled")
 
-        checkpoint_history = CheckpointHistory(checkpointer, security_config.messages)
+        checkpoint_history = CheckpointHistory(checkpointer)
         agent_tracer = AgentRunTracer(enabled=langfuse_enabled)
 
         app.state.agent_runner = LangGraphAgentRunner(
@@ -681,7 +680,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             tracer=agent_tracer,
             history=checkpoint_history,
             error_messages=error_messages,
-            event_mapper_factory=StreamEventMapper,
             tool_resolver=tool_resolver,
             canary_secret=settings.canary_secret
             if settings.llm_defense_enabled

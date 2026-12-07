@@ -26,7 +26,7 @@ whatever program a job ran printed, so an invisible-character hit there is
 ordinary (a BOM, soft hyphens out of extracted PDF text) while the attack the
 Unicode layer defends against is neutralised by deleting those characters. For
 those two tools the adapter therefore sanitizes and continues instead of
-redacting and blocking. What makes that safe rather than a hole is the
+redacting. What makes that safe rather than a hole is the
 re-check: the first check short-circuited at the Unicode layer, so nothing past
 it has judged the buffer. Those cases run against the *real* engine — a
 ``SecurityGuard`` over the real ``UnicodeDetector`` and ``FragmentDetector``,
@@ -175,7 +175,7 @@ async def test_a_non_dict_state_still_gives_the_classifier_its_history() -> None
     assert [content for content, _ in guard.calls] == [_POISON]
     assert guard.calls[0][1] == state.messages
     assert [m.content for m in result["messages"]] == [_STUB]
-    assert result["messages"][0].additional_kwargs["security_redacted"] is True
+    assert result["messages"][0].additional_kwargs == {}
     assert _degraded(logs) == []
 
 
@@ -205,7 +205,7 @@ async def test_an_unreadable_state_history_still_gets_the_batch_checked() -> Non
     assert [content for content, _ in guard.calls] == [_POISON]
     assert guard.calls[0][1] == []  # judged, but blind to the conversation
     assert [m.content for m in result["messages"]] == [_STUB]
-    assert result["messages"][0].additional_kwargs["security_redacted"] is True
+    assert result["messages"][0].additional_kwargs == {}
 
 
 @pytest.mark.unit
@@ -353,15 +353,13 @@ async def test_invisible_chars_in_program_output_are_cleaned_not_blocked(
     tool: str,
 ) -> None:
     # The old reaction cost the user the whole thread: a BOM in a job's stdout
-    # became a stub, the stub became ``security_redacted``, and the post-stream
-    # inspection blocked the chat for good — with no way back. Deleting the
-    # codepoints closes the same channel while leaving the result usable, so
-    # what this pins is the absence of the marker as much as the clean text:
-    # no marker, no blocked thread.
+    # became a stub and the user lost the result. Deleting the codepoints
+    # closes the same channel while leaving the result usable, so what this
+    # pins is the clean text, not a stub.
     message = await _checked_result(tool, _PROGRAM_OUTPUT, _engine_guard())
 
     assert message.content == _PROGRAM_OUTPUT_SANITIZED
-    assert "security_redacted" not in message.additional_kwargs
+    assert message.additional_kwargs == {}
     assert message.name == tool
     assert message.tool_call_id == _CALL_ID
 
@@ -395,16 +393,12 @@ async def test_invisible_chars_from_an_ordinary_tool_are_still_redacted() -> Non
     # The exception is scoped to tools that run untrusted programs, and the
     # scoping is the whole safety argument: everywhere else an invisible
     # character in a tool result has no innocent explanation, so the reaction
-    # there stays the stub plus the marker that blocks the thread. Byte-for-byte
+    # there stays the stub. Byte-for-byte
     # the same payload, a different tool, the opposite outcome.
     message = await _checked_result("read_file", _PROGRAM_OUTPUT, _engine_guard())
 
     assert message.content == _STUB
-    assert message.additional_kwargs["security_redacted"] is True
-    assert (
-        message.additional_kwargs["original_detection_layer"]
-        == DetectionLayer.UNICODE.value
-    )
+    assert message.additional_kwargs == {}
 
 
 @pytest.mark.unit
@@ -429,8 +423,4 @@ async def test_sanitizing_does_not_buy_a_payload_a_pass_on_the_layers_behind_it(
     message = await _checked_result("execute_code", poisoned, _engine_guard())
 
     assert message.content == _STUB
-    assert message.additional_kwargs["security_redacted"] is True
-    assert (
-        message.additional_kwargs["original_detection_layer"]
-        == DetectionLayer.FRAGMENT.value
-    )
+    assert message.additional_kwargs == {}

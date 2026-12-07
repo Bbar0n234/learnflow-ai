@@ -85,7 +85,7 @@ def _make_runner(answers: list[str], summarizer: Any) -> LangGraphAgentRunner:
         prompt_provider=RecordingPromptProvider(),
     )
     graph = compile_graph(builder, checkpointer=checkpointer, store=InMemoryStore())
-    history = CheckpointHistory(checkpointer, security_messages)
+    history = CheckpointHistory(checkpointer)
     return LangGraphAgentRunner(
         _PrebuiltFactory(graph),  # type: ignore[arg-type]
         _DummyResolver(),  # type: ignore[arg-type]

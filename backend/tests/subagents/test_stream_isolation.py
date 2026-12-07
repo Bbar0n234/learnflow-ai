@@ -25,7 +25,6 @@ import pytest
 from app.agent.checkpoint_history import CheckpointHistory
 from app.agent.config import ResolvedModelConfig, load_error_messages
 from app.agent.runner import LangGraphAgentRunner
-from app.agent.security.types import SecurityMessages
 from app.agent.stream_events import tool_result_envelope
 from app.agent.subagents import SUBAGENT_TAG
 from app.agent.tracing import AgentRunTracer
@@ -78,8 +77,7 @@ def _chunk(content: str, *, tags: list[str] | None = None) -> tuple[str, Any]:
 
 
 def _make_runner(graph: _FakeGraph) -> LangGraphAgentRunner:
-    security_messages = SecurityMessages()
-    history = CheckpointHistory(InMemorySaver(), security_messages)
+    history = CheckpointHistory(InMemorySaver())
     tracer = AgentRunTracer(enabled=False)
     return LangGraphAgentRunner(
         _FakeFactory(graph),  # type: ignore[arg-type]

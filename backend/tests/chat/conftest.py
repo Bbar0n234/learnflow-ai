@@ -74,7 +74,7 @@ _CONFIGS_DIR = Path(__file__).resolve().parents[3] / "configs"
 # ---------------------------------------------------------------------------
 #
 # The real ``AgentRunner`` (``app.agent.runner`` + ``app.agent.heartbeat`` +
-# ``StreamEventMapper``/``TokenChunkMapper``) only ever emits the event types
+# ``TokenChunkMapper``) only ever emits the event types
 # below; ``ChatService`` forwards them verbatim and the frontend
 # (``pages/chat/model/useAgentStream.ts``) switches on exactly this set plus the
 # service-synthesised ones (``done``, ``title_updated`` — see
@@ -92,12 +92,9 @@ _CONFIGS_DIR = Path(__file__).resolve().parents[3] / "configs"
 #   tool_call_args      -> {"call_id": str, "args": str, "truncated": bool}
 #                           (stream_events.py — token channel, args JSON
 #                           complete, before execution)
-#   tool_call_cancelled -> {"call_id": str}         (stream_events.py — updates
-#                           channel, guard cut a turn's tool calls after
-#                           generation, before execution)
 #   tool_result         -> {"call_id": str, "tool": str, "status": str,
 #                           "content": str, "truncated": bool} (stream_events.py
-#                           — updates channel, ``ToolMessage`` after execution)
+#                           — custom channel, ``ToolMessage`` after execution)
 #   agent_event         -> {"kind": str, "payload": dict, "parent_call_id"?: str}
 #                           (runner.py — custom channel, our own tools'
 #                           ``agent_events.emit_agent_event`` domain writes:
@@ -126,7 +123,6 @@ RUNNER_FORWARDED_TYPES = frozenset(
         "reasoning_chunk",
         "tool_call_started",
         "tool_call_args",
-        "tool_call_cancelled",
         "tool_result",
         "agent_event",
         "artifact_created",
@@ -174,10 +170,6 @@ def tool_call_args_event(
         type="tool_call_args",
         data={"call_id": call_id, "args": args, "truncated": truncated},
     )
-
-
-def tool_call_cancelled_event(call_id: str) -> StreamEvent:
-    return StreamEvent(type="tool_call_cancelled", data={"call_id": call_id})
 
 
 def tool_result_event(

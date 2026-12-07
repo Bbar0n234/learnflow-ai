@@ -1,16 +1,14 @@
 """Maps LangGraph stream payloads to domain ``StreamEvent``s.
 
-``StreamEventMapper`` translates ``stream_mode="updates"`` node outputs (a
-guard cut of the turn's tool calls) into the SSE-facing event vocabulary;
-``TokenChunkMapper`` does the same for ``stream_mode="messages"`` chunks (text,
-reasoning, tool-call assembly). Either way the runner stays free of graph
-payload shape knowledge.
+``TokenChunkMapper`` translates ``stream_mode="messages"`` chunks (text,
+reasoning, tool-call assembly) into the SSE-facing event vocabulary, so the
+runner stays free of graph payload shape knowledge.
 
-The third road to the wire does not pass through the runner's mappers at all:
+The second road to the wire does not pass through the runner's mapper at all:
 :func:`tool_result_envelope`/:func:`artifact_envelopes` build the
 ``custom``-channel envelopes the tools node writes itself, one per finished
 tool call (``tool_guards.execute_tools_guarded``). They live here, next to the
-mappers, because this module is the one place that knows what a wire event
+mapper, because this module is the one place that knows what a wire event
 looks like — the node picks the moment, this module picks the shape.
 """
 
@@ -20,7 +18,7 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+from langchain_core.messages import AIMessageChunk, ToolMessage
 from langchain_core.messages.tool import ToolCallChunk
 from langgraph.types import StreamWriter
 
@@ -110,81 +108,6 @@ def make_tool_result_reporter(
             writer(artifact)
 
     return report
-
-
-class StreamEventMapper:
-    """Per-run ``stream_mode="updates"`` node payload -> updates-channel ``StreamEvent``s.
-
-    The one event born here is ``tool_call_cancelled``. ``tool_result`` and
-    ``artifact_created``/``artifact_updated`` are not: they are written by the
-    tools node itself, per finished call, because a node update only ever
-    arrives once the *whole* batch is done — which is precisely the wait that
-    made a fast call inherit a slow neighbour's duration in the feed.
-
-    **Must be instantiated fresh per run**, same reasoning as ``TokenChunkMapper``
-    (see below): it tracks which tool-call ``call_id``s the token channel has
-    already announced (``tool_call_started``) but that haven't resolved yet,
-    via ``note_call_announced`` — the runner calls it whenever the token
-    channel emits ``tool_call_started``. That bookkeeping is what lets
-    ``updates()`` emit ``tool_call_cancelled`` when a guard cuts a turn's tool
-    calls: by the time the redacted ``AIMessage`` reaches this node's payload,
-    ``tool_guards.guard_tool_call_args`` has already stripped ``tool_calls`` to
-    an empty list, so the payload itself no longer carries the cut ids — only
-    this per-run "announced, not yet resolved" set does.
-    """
-
-    def __init__(self) -> None:
-        self._pending_call_ids: list[str] = []
-
-    def note_call_announced(self, call_id: str) -> None:
-        """Record a ``call_id`` the token channel announced via ``tool_call_started``.
-
-        Resolved later either by a matching ``ToolMessage`` (``tool_result``) or
-        by a guard cutting the turn's tool calls (``tool_call_cancelled``).
-        """
-        if call_id not in self._pending_call_ids:
-            self._pending_call_ids.append(call_id)
-
-    def updates(self, data: dict[str, Any]) -> list[StreamEvent]:
-        events: list[StreamEvent] = []
-
-        if "agent" in data:
-            for msg in data["agent"].get("messages", []):
-                # Recognizing a guard cut: an ``AIMessage`` (never a
-                # ``ToolMessage`` — ``guard_tool_result`` stamps the same
-                # ``security_redacted`` flag on those, for an unrelated
-                # TOOL_RESULT redaction) with tool_calls stripped to empty by
-                # ``guard_tool_call_args`` (``tool_guards.py``). Comparing
-                # ``original_detection_layer`` to a checkpoint string is not
-                # this signal — that field holds a ``DetectionLayer`` value.
-                if (
-                    isinstance(msg, AIMessage)
-                    and not msg.tool_calls
-                    and msg.additional_kwargs.get("security_redacted")
-                ):
-                    for call_id in self._pending_call_ids:
-                        events.append(
-                            StreamEvent(
-                                type="tool_call_cancelled",
-                                data={"call_id": call_id},
-                            )
-                        )
-                    self._pending_call_ids = []
-
-        if "tools" in data:
-            # Bookkeeping only, no emission: the node has already reported each
-            # of these results on the custom channel, one by one, as it checked
-            # them (``make_tool_result_reporter``). What the node payload is
-            # still needed for is the other half of the same ledger — a call
-            # that produced a result is resolved and must never be reported as
-            # cancelled afterwards.
-            for msg in data["tools"].get("messages", []):
-                if isinstance(msg, ToolMessage):
-                    call_id = msg.tool_call_id
-                    if call_id in self._pending_call_ids:
-                        self._pending_call_ids.remove(call_id)
-
-        return events
 
 
 class TokenChunkMapper:

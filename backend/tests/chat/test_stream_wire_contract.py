@@ -45,7 +45,6 @@ from tests.chat.conftest import (
     stream_started_event,
     text_chunk_event,
     tool_call_args_event,
-    tool_call_cancelled_event,
     tool_call_started_event,
     tool_result_event,
 )
@@ -156,33 +155,6 @@ async def test_nested_subagent_steps_carry_parent_call_id_on_the_wire(
     assert payloads[2]["parent_call_id"] == "c1"
     # The outer call has no parent — nesting is opt-in per event.
     assert "parent_call_id" not in payloads[0]
-
-
-async def test_a_cut_tool_call_is_reported_and_the_turn_still_completes(
-    client: AsyncClient,
-    current_user: User,
-    db_session: AsyncSession,
-    wired_runner: FakeAgentRunner,
-) -> None:
-    # A call cut by the guard is not a terminal failure: the row is closed with
-    # ``tool_call_cancelled`` and the turn goes on to its ``done``.
-    project, thread = await _make_thread(db_session, current_user)
-    wired_runner.last_ai_message_id = "m1"
-    wired_runner.events = [
-        tool_call_started_event("c1", "update_section"),
-        tool_call_cancelled_event("c1"),
-        text_chunk_event("I stopped that call"),
-    ]
-
-    payloads = await _run(client, project, thread)
-
-    assert [p["type"] for p in payloads] == [
-        "tool_call_started",
-        "tool_call_cancelled",
-        "text_chunk",
-        "done",
-    ]
-    assert payloads[1] == {"type": "tool_call_cancelled", "call_id": "c1"}
 
 
 async def test_cancelled_is_terminal_without_done(

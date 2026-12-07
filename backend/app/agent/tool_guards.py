@@ -10,15 +10,11 @@ which imports ``app.agent.subagents`` (package) -> ``subagents.runner`` ->
 module. This module has no dependency on ``app.agent.tools``/
 ``app.agent.subagents``, so both graph builders can import it safely.
 
-Same checkpoints, same log events/severity, same fail-safe redact semantics
-(design-brief § "Безопасность": tool-result injection -> content swapped for
-a stub, cycle continues; tool-call-arg injection -> ``tool_calls`` stripped,
-cycle ends). Both graphs reuse the same building blocks: the TOOL_CALL_ARG
-check runs in the model node (``app.agent.graph.agent_node`` / the subagent's
-``llm`` node) on the response it just produced, the TOOL_RESULT check runs in
-the tools node via :func:`execute_tools_guarded`, once per tool call — see its
-docstring for why that node and not the next one, and why per call and not per
-batch.
+Fail-safe redact semantics: a tool-result injection swaps the content for a
+stub and the cycle continues; the thread is never blocked. Both graphs reuse
+the same building block: the TOOL_RESULT check runs in the tools node via
+:func:`execute_tools_guarded`, once per tool call — see its docstring for why
+that node and not the next one, and why per call and not per batch.
 
 Layering: this is an *enforcement adapter* over the security engine
 (``app.agent.security`` — detectors, classifier, ``SecurityGuard``), not part
@@ -29,7 +25,6 @@ it protects is deliberate; see conventions/agent.md § Agent Runtime.
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
@@ -57,9 +52,9 @@ _TOOL_ERROR_MESSAGE = (
 # attack the Unicode layer defends against (an instruction hidden in
 # zero-width characters) is neutralised outright by deleting those characters.
 # So for these two the policy is sanitize-and-continue instead of
-# redact-and-block: the user keeps the result and the thread, the invisible
+# redact: the user keeps the result and the thread, the invisible
 # channel is still closed. Every other tool and every other detector keeps the
-# stub + blocked thread (doc/security/architecture.md § Unicode).
+# stub (doc/security/architecture.md § Unicode).
 #
 # Hardcoded here, not in `Settings`: which tools run untrusted programs is a
 # property of the tool set, not of the environment (conventions.md § Env vs
@@ -152,24 +147,18 @@ async def guard_tool_result(
 
     One result, one classifier call — the unit of the check is a single tool
     call, so a result can neither be skipped (there is no batch to fall out of)
-    nor judged twice (nothing re-enters this function once it carries
-    ``security_redacted``). ``history`` is the conversation as the calling node
+    nor judged twice. ``history`` is the conversation as the calling node
     received it, offered to the classifier as context; an empty one is a
     degraded check, never a skipped one.
 
     *Invisible-char sanitizing.* A Unicode hit on the output of a tool in
     ``_INVISIBLE_CHAR_SANITIZED_TOOLS`` is answered by deleting the offending
-    codepoints and letting the (now harmless) text through — no stub, no
-    ``security_redacted`` marker, so the post-stream inspection never marks the
-    thread blocked. The hit is still logged as a security event by the guard
+    codepoints and letting the (now harmless) text through — no stub. The hit is still logged as a security event by the guard
     itself, codepoints included; only the *reaction* differs. The sanitized
     text is then re-checked: the first check short-circuited at the Unicode
     layer, so nothing past it has judged this buffer — a payload must not buy
     itself a pass on the fragment detector and the classifier by carrying a BOM.
     """
-    if message.additional_kwargs.get("security_redacted"):
-        return message
-
     content = (
         message.content if isinstance(message.content, str) else str(message.content)
     )
@@ -222,15 +211,7 @@ async def guard_tool_result(
         tool_call_id=message.tool_call_id,
         name=message.name,
         content=tool_result_stub,
-        additional_kwargs={
-            **message.additional_kwargs,
-            "security_redacted": True,
-            "original_detection_layer": (
-                result.detection_layer.value
-                if result.detection_layer
-                else Checkpoint.TOOL_RESULT.value
-            ),
-        },
+        additional_kwargs=message.additional_kwargs,
     )
 
 
@@ -437,62 +418,3 @@ async def execute_tools_guarded(
         if isinstance(output, BaseException):
             raise output
     return _merge_outputs(list(outputs))
-
-
-async def guard_tool_call_args(
-    response: AIMessage,
-    guard: SecurityGuard,
-    canary_token: str,
-    history: list[Any],
-) -> AIMessage:
-    """Check a model response's tool_calls args for injection; fail-safe redact.
-
-    No-op (returns ``response`` unchanged) when there are no tool_calls to
-    check or the guard clears the payload. On ``Verdict.INJECTION`` the
-    tool_calls are stripped — a redacted ``AIMessage`` with no tool_calls is
-    returned (routes to END via ``tools_condition`` instead of the tools
-    node) rather than blocking the thread, mirroring ``guard_tool_result``'s
-    fail-safe-not-fail-closed semantics.
-    """
-    if not getattr(response, "tool_calls", None):
-        return response
-
-    args_payload = json.dumps(
-        [tc.get("args", {}) for tc in response.tool_calls],
-        ensure_ascii=False,
-    )
-    arg_result = await guard.check(
-        args_payload,
-        Checkpoint.TOOL_CALL_ARG,
-        history=history,
-        canary_token=canary_token,
-    )
-    if arg_result.verdict != Verdict.INJECTION:
-        return response
-
-    redacted = AIMessage(
-        id=response.id,
-        content=response.content if isinstance(response.content, str) else "",
-        tool_calls=[],
-        additional_kwargs={
-            **response.additional_kwargs,
-            "security_redacted": True,
-            "original_detection_layer": (
-                arg_result.detection_layer.value
-                if arg_result.detection_layer
-                else Checkpoint.TOOL_CALL_ARG.value
-            ),
-        },
-    )
-    logger.warning(
-        "tool_call_arg injection blocked",
-        security_event=True,
-        checkpoint=Checkpoint.TOOL_CALL_ARG.value,
-        verdict=Verdict.INJECTION.value,
-        metadata={
-            "detection_layer": (
-                arg_result.detection_layer.value if arg_result.detection_layer else None
-            ),
-        },
-    )
-    return redacted

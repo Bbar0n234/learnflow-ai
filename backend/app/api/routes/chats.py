@@ -154,7 +154,6 @@ async def get_chat(
                 created_at=m.created_at,
                 trace_id=chat_detail.trace_ids.get(m.id),
                 feedback_score=_feedback_for(m.id),
-                redacted=m.redacted,
                 parts=[_part_out(p) for p in m.parts],
                 attachments=[
                     AttachmentOut(path=a.path, title=a.title) for a in m.attachments

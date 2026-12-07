@@ -40,7 +40,6 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from app.agent.security.guard import SecurityGuard
 from app.agent.tool_guards import (
     execute_tools_guarded,
-    guard_tool_call_args,
     handle_tool_error,
 )
 
@@ -61,11 +60,8 @@ def build_subagent_graph(
     In-cycle guard checks reuse the main graph's fail-safe redact semantics
     (``app.agent.tool_guards``): a poisoned tool result is swapped for
     ``tool_result_stub`` and the cycle continues (``execute_tools_guarded``,
-    inside the tools node); an injected tool-call arg strips ``tool_calls``
-    from the response so the next ``tools_condition`` routes to END instead of
-    the tools node (``guard_tool_call_args``). Both checks are skipped when
-    ``security_guard`` is ``None`` — consistent with the main graph, which
-    also skips both in that case (guard disabled globally).
+    inside the tools node). The check is skipped when ``security_guard`` is
+    ``None`` — consistent with the main graph (guard disabled globally).
 
     ``report_tool_result`` is called with each checked result the moment its
     own call finishes — the hook ``SubagentRunner`` uses to put nested
@@ -91,11 +87,6 @@ def build_subagent_graph(
         )
         system = SystemMessage(content=system_prompt)
         response = await bound_model.ainvoke([system, *trimmed])
-
-        if security_guard is not None:
-            response = await guard_tool_call_args(
-                response, security_guard, canary_token, list(messages)
-            )
 
         return {"messages": [response]}
 

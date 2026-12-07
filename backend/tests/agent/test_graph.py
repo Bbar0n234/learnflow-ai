@@ -226,34 +226,6 @@ async def test_tool_failure_yields_safe_message_without_leaking_internals(
 
 
 @pytest.mark.unit
-async def test_guard_injection_on_tool_call_args_strips_tool_calls(
-    build_compiled_graph: Any, agent_context: AgentContext
-) -> None:
-    model = tool_binding_fake(
-        [
-            AIMessage(
-                content="answer",
-                tool_calls=[{"name": "echo", "args": {"text": "bad"}, "id": "c1"}],
-            )
-        ]
-    )
-    guard = _SelectiveGuard({Checkpoint.TOOL_CALL_ARG: Verdict.INJECTION})
-    graph = build_compiled_graph(model, tools=[echo], security_guard=guard)
-
-    out = await graph.ainvoke(
-        {"messages": [HumanMessage(content="go")]},
-        _thread_config(),
-        context=agent_context,
-    )
-
-    last = out["messages"][-1]
-    assert isinstance(last, AIMessage)
-    assert last.tool_calls == []  # stripped -> routes to END, tools never run
-    assert last.additional_kwargs.get("security_redacted") is True
-    assert Checkpoint.TOOL_CALL_ARG in guard.checkpoints
-
-
-@pytest.mark.unit
 async def test_guard_clean_lets_tool_calls_execute(
     build_compiled_graph: Any, agent_context: AgentContext
 ) -> None:
@@ -283,8 +255,8 @@ async def test_guard_clean_lets_tool_calls_execute(
 async def test_guard_injection_on_tool_result_redacts_tool_message(
     build_compiled_graph: Any, agent_context: AgentContext
 ) -> None:
-    # Args pass (CLEAN) so the tool runs; the returned result is flagged INJECTION
-    # on re-entry and redacted to the safe stub.
+    # The tool runs; its returned result is flagged INJECTION and redacted to
+    # the safe stub.
     model = tool_binding_fake(
         [
             AIMessage(
@@ -305,7 +277,7 @@ async def test_guard_injection_on_tool_result_redacts_tool_message(
 
     tool_msg = next(m for m in out["messages"] if isinstance(m, ToolMessage))
     assert tool_msg.content == SecurityMessages().redacted_tool_result
-    assert tool_msg.additional_kwargs.get("security_redacted") is True
+    assert tool_msg.additional_kwargs == {}
     assert Checkpoint.TOOL_RESULT in guard.checkpoints
 
 
@@ -340,10 +312,9 @@ async def test_a_tool_result_is_sent_to_the_classifier_exactly_once(
         context=agent_context,
     )
 
-    # One turn with one tool call spends exactly two checkpoints: the args of
-    # the response that asked for the call, then the result it produced. The
-    # final answer carries no tool_calls, so it costs no third check.
-    assert guard.checkpoints == [Checkpoint.TOOL_CALL_ARG, Checkpoint.TOOL_RESULT]
+    # One turn with one tool call spends exactly one checkpoint: the result it
+    # produced. The final answer carries no tool_calls, so it costs none.
+    assert guard.checkpoints == [Checkpoint.TOOL_RESULT]
 
 
 @pytest.mark.unit
@@ -382,12 +353,7 @@ async def test_an_earlier_batch_is_not_re_checked_on_the_next_tool_iteration(
 
     # Two results produced, two results classified — not three.
     assert len([m for m in out["messages"] if isinstance(m, ToolMessage)]) == 2
-    assert guard.checkpoints == [
-        Checkpoint.TOOL_CALL_ARG,
-        Checkpoint.TOOL_RESULT,
-        Checkpoint.TOOL_CALL_ARG,
-        Checkpoint.TOOL_RESULT,
-    ]
+    assert guard.checkpoints == [Checkpoint.TOOL_RESULT, Checkpoint.TOOL_RESULT]
 
 
 @pytest.mark.unit
@@ -426,11 +392,7 @@ async def test_every_result_of_a_parallel_batch_is_classified_exactly_once(
         "echoed: one",
         "echoed: two",
     ]
-    assert guard.checkpoints == [
-        Checkpoint.TOOL_CALL_ARG,
-        Checkpoint.TOOL_RESULT,
-        Checkpoint.TOOL_RESULT,
-    ]
+    assert guard.checkpoints == [Checkpoint.TOOL_RESULT, Checkpoint.TOOL_RESULT]
 
 
 @pytest.mark.unit
@@ -654,39 +616,6 @@ async def test_poisoned_tool_result_never_reaches_the_wire_or_the_checkpoint(
 
     assert reported == [SecurityMessages().redacted_tool_result]
     assert checkpointed == [SecurityMessages().redacted_tool_result]
-
-
-@pytest.mark.unit
-async def test_guard_suspicious_on_tool_call_args_does_not_redact(
-    build_compiled_graph: Any, agent_context: AgentContext
-) -> None:
-    # Only INJECTION strips/redacts; SUSPICIOUS is observed-and-allowed. The
-    # tool_calls must survive and execute (no security_redacted marker), proving
-    # the redaction branch keys on INJECTION, not "anything non-CLEAN".
-    model = tool_binding_fake(
-        [
-            AIMessage(
-                content="",
-                tool_calls=[{"name": "echo", "args": {"text": "ok"}, "id": "c1"}],
-            ),
-            AIMessage(content="done"),
-        ]
-    )
-    guard = _SelectiveGuard({Checkpoint.TOOL_CALL_ARG: Verdict.SUSPICIOUS})
-    graph = build_compiled_graph(model, tools=[echo], security_guard=guard)
-
-    out = await graph.ainvoke(
-        {"messages": [HumanMessage(content="go")]},
-        _thread_config(),
-        context=agent_context,
-    )
-
-    assert any(isinstance(m, ToolMessage) for m in out["messages"])  # tool ran
-    assert out["messages"][-1].content == "done"
-    assert not any(
-        m.additional_kwargs.get("security_redacted") for m in out["messages"]
-    )
-    assert Checkpoint.TOOL_CALL_ARG in guard.checkpoints
 
 
 # --- context compaction: _reduce_context (direct unit) ----------------------

@@ -119,7 +119,6 @@ class MessageOut(BaseModel):
     created_at: datetime | None = None
     trace_id: str | None = None
     feedback_score: bool | None = None
-    redacted: bool = False
     parts: list[MessagePartOut] = []
     attachments: list[AttachmentOut] = []
 

@@ -1,94 +1,28 @@
-"""Unit: graph payload -> wire shape, for both roads a tool call takes.
+"""Unit: ``ToolMessage`` -> wire shape, the road a finished tool call takes.
 
-Two translations live in ``stream_events`` and both are pure functions of a
-payload, so both are exercised here:
+``tool_result_envelope``/``artifact_envelopes`` are pure functions of a single
+``ToolMessage`` — the ``custom``-channel envelopes the tools node writes
+itself, per finished call, including the artifact ``type``->``artifact_type``
+remap. ``artifact_envelopes`` reads ``ToolMessage.artifact`` as a *list* (one
+element per file the call touched) and turns each element into its own
+``artifact_created``/``artifact_updated`` envelope, keyed by that element's
+``kind``.
 
-* ``StreamEventMapper`` over a dict shaped like LangGraph's
-  ``stream_mode="updates"`` output — today that channel carries exactly one
-  event of its own (``tool_call_cancelled``) plus the ledger that decides when
-  it fires;
-* ``tool_result_envelope``/``artifact_envelopes`` over a single ``ToolMessage``
-  — the ``custom``-channel envelopes the tools node writes itself, per
-  finished call, including the artifact ``type``->``artifact_type`` remap.
-  ``artifact_envelopes`` reads ``ToolMessage.artifact`` as a *list* (one
-  element per file the call touched) and turns each element into its own
-  ``artifact_created``/``artifact_updated`` envelope, keyed by that element's
-  ``kind``.
-
-Which of the two carries ``tool_result`` is not cosmetic: a node update
-reaches the runner only when the *whole* batch is done, so a mapper-emitted
-result would make every call of a turn wait for the slowest one. The cases
-below pin the split — the mapper stays silent on a tools payload, the envelope
-builders own the shape.
+Why the node writes the result itself: a node update reaches the runner only
+when the *whole* batch is done, so a result emitted from the update would make
+every call of a turn wait for the slowest one.
 """
 
 from __future__ import annotations
 
 import pytest
 from app.agent.stream_events import (
-    StreamEventMapper,
     artifact_envelopes,
     make_tool_result_reporter,
     tool_result_envelope,
 )
 from app.agent.text_limits import TRUNCATION_LIMIT
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-
-
-@pytest.fixture
-def mapper() -> StreamEventMapper:
-    return StreamEventMapper()
-
-
-@pytest.mark.unit
-def test_agent_tool_calls_emit_nothing(mapper: StreamEventMapper) -> None:
-    # Tool-call announcement moved to the token channel (T1.3's early
-    # ``tool_call_started`` from ``tool_call_chunks``); the updates channel no
-    # longer duplicates it via the removed ``tool_start``.
-    data = {
-        "agent": {
-            "messages": [
-                AIMessage(
-                    content="",
-                    tool_calls=[
-                        {"name": "search", "args": {}, "id": "c1"},
-                        {"name": "lookup", "args": {}, "id": "c2"},
-                    ],
-                )
-            ]
-        }
-    }
-
-    assert mapper.updates(data) == []
-
-
-@pytest.mark.unit
-def test_agent_message_without_tool_calls_emits_nothing(
-    mapper: StreamEventMapper,
-) -> None:
-    data = {"agent": {"messages": [AIMessage(content="plain answer")]}}
-
-    assert mapper.updates(data) == []
-
-
-@pytest.mark.unit
-def test_a_tools_payload_emits_nothing_on_the_updates_channel(
-    mapper: StreamEventMapper,
-) -> None:
-    # The node has already reported this result on the custom channel, the
-    # moment its own call finished. A second emission here would double every
-    # ``tool_result`` on the wire; worse, an emission *only* here would put the
-    # whole turn back on batch time — which is the regression this case exists
-    # to catch, since nothing else about the payload would look wrong.
-    data = {
-        "tools": {
-            "messages": [
-                ToolMessage(content="result", tool_call_id="c1", name="search")
-            ]
-        }
-    }
-
-    assert mapper.updates(data) == []
+from langchain_core.messages import ToolMessage
 
 
 @pytest.mark.unit
@@ -247,14 +181,6 @@ def test_multiple_elements_yield_one_envelope_each_in_order() -> None:
     assert [e["data"]["id"] for e in envelopes] == ["a1", "a2"]
 
 
-@pytest.mark.unit
-def test_unknown_node_and_non_message_payloads_emit_nothing(
-    mapper: StreamEventMapper,
-) -> None:
-    assert mapper.updates({"other": {"messages": [HumanMessage(content="x")]}}) == []
-    assert mapper.updates({}) == []
-
-
 # --- tool_result: status and truncation --------------------------------------
 
 
@@ -356,104 +282,3 @@ def test_a_reporter_emits_one_envelope_per_artifact_element() -> None:
         "artifact_created",
         "artifact_created",
     ]
-
-
-# --- tool_call_cancelled: a guard cut a generated call -----------------------
-
-
-def _guard_cut_turn() -> dict[str, object]:
-    """Agent-node payload after ``guard_tool_call_args`` stripped the calls."""
-    return {
-        "agent": {
-            "messages": [
-                AIMessage(
-                    content="",
-                    additional_kwargs={"security_redacted": True},
-                )
-            ]
-        }
-    }
-
-
-@pytest.mark.unit
-def test_calls_cut_by_the_guard_are_cancelled_in_announcement_order(
-    mapper: StreamEventMapper,
-) -> None:
-    # By the time the redacted message arrives its ``tool_calls`` are empty, so
-    # the only record of what was announced live is the mapper's own
-    # bookkeeping — without it the feed would keep two rows spinning forever.
-    mapper.note_call_announced("c1")
-    mapper.note_call_announced("c2")
-
-    events = mapper.updates(_guard_cut_turn())
-
-    assert [(e.type, e.data) for e in events] == [
-        ("tool_call_cancelled", {"call_id": "c1"}),
-        ("tool_call_cancelled", {"call_id": "c2"}),
-    ]
-
-
-@pytest.mark.unit
-def test_a_call_that_already_produced_a_result_is_not_cancelled(
-    mapper: StreamEventMapper,
-) -> None:
-    mapper.note_call_announced("c1")
-    mapper.note_call_announced("c2")
-    mapper.updates(
-        {"tools": {"messages": [ToolMessage(content="ok", tool_call_id="c1")]}}
-    )
-
-    events = mapper.updates(_guard_cut_turn())
-
-    assert [e.data["call_id"] for e in events] == ["c2"]
-
-
-@pytest.mark.unit
-def test_cut_calls_are_cancelled_only_once(mapper: StreamEventMapper) -> None:
-    mapper.note_call_announced("c1")
-    mapper.updates(_guard_cut_turn())
-
-    assert mapper.updates(_guard_cut_turn()) == []
-
-
-@pytest.mark.unit
-def test_a_plain_answer_does_not_cancel_an_announced_call(
-    mapper: StreamEventMapper,
-) -> None:
-    # A turn that simply ends with text (no redaction) must not be mistaken for
-    # a guard cut, or every ordinary run would emit spurious cancellations.
-    mapper.note_call_announced("c1")
-
-    events = mapper.updates(
-        {"agent": {"messages": [AIMessage(content="here is the answer")]}}
-    )
-
-    assert events == []
-
-
-@pytest.mark.unit
-def test_a_redacted_tool_result_does_not_cancel_an_announced_call(
-    mapper: StreamEventMapper,
-) -> None:
-    # ``guard_tool_result`` stamps the same ``security_redacted`` flag on a
-    # ``ToolMessage`` for an unrelated TOOL_RESULT redaction: the call did run,
-    # so it resolves as a result (reported by the node itself), never as a
-    # cancellation. Reading that flag as a cut would end the turn's rows with a
-    # cancellation the user's screen already contradicts.
-    mapper.note_call_announced("c1")
-    mapper.updates(
-        {
-            "tools": {
-                "messages": [
-                    ToolMessage(
-                        content="[blocked]",
-                        tool_call_id="c1",
-                        name="search",
-                        additional_kwargs={"security_redacted": True},
-                    )
-                ]
-            }
-        }
-    )
-
-    assert mapper.updates(_guard_cut_turn()) == []

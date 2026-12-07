@@ -1,8 +1,8 @@
 """Read-side adapter over the LangGraph checkpointer.
 
 Single place that knows the ``checkpoint.checkpoint["channel_values"]["messages"]``
-shape: raw message extraction, history mapping for the API, last-AI-id lookup,
-and post-stream redaction inspection. Keeps that knowledge out of the runner.
+shape: raw message extraction, history mapping for the API, last-AI-id lookup.
+Keeps that knowledge out of the runner.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ from typing import Any, Literal
 import structlog
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.agent.security.types import SecurityMessages
 from app.agent.text_limits import truncate
 from app.services.agent_runner import (
     ArtifactPart,
@@ -89,9 +88,8 @@ def _artifact_parts(tool_message: ToolMessage) -> list[ArtifactPart]:
 
 
 class CheckpointHistory:
-    def __init__(self, checkpointer: Any, security_messages: SecurityMessages) -> None:
+    def __init__(self, checkpointer: Any) -> None:
         self._checkpointer = checkpointer
-        self._messages = security_messages
 
     async def raw_messages(self, thread_id: uuid.UUID) -> list[Any]:
         """Return the raw message list for a thread, or ``[]`` on miss / error."""
@@ -155,30 +153,21 @@ class CheckpointHistory:
             if isinstance(m, HumanMessage):
                 flush_segment()
                 segment = []
-                redacted = bool(m.additional_kwargs.get("security_redacted"))
                 # `additional_kwargs["text"]` is the clean text `agent/runner.py`
                 # stored alongside the model-facing note it appended to
                 # `content` — only present when the turn carried attachments;
                 # otherwise `content` itself already is the clean text.
                 raw_content = m.content if isinstance(m.content, str) else ""
                 clean_text = m.additional_kwargs.get("text", raw_content)
-                content = (
-                    self._messages.redacted_user_facing if redacted else clean_text
-                )
-                attachments = (
-                    []
-                    if redacted
-                    else _attachment_refs(m.additional_kwargs.get("attachments"))
-                )
+                attachments = _attachment_refs(m.additional_kwargs.get("attachments"))
                 result.append(
                     Message(
                         id=str(m.id),
                         role="user",
-                        content=content,
+                        content=clean_text,
                         created_at=_parse_created_at(
                             m.additional_kwargs.get("created_at")
                         ),
-                        redacted=redacted,
                         attachments=attachments,
                     )
                 )
@@ -208,38 +197,23 @@ class CheckpointHistory:
                 parts.extend(self._tool_call_turn_parts(ai, tool_messages_by_call_id))
                 continue
             # No tool_calls: the turn's final message (graph semantics — the
-            # loop only exits "agent" -> END on a tool-call-free response, and
-            # a security-redacted response has its tool_calls stripped to
-            # empty, which is exactly why it lands here too). Reasoning tied
-            # to a redacted message is not surfaced — same swap-to-stub policy
-            # as ``content`` below, not a partial leak of it.
+            # loop only exits "agent" -> END on a tool-call-free response).
             final_ai = ai
-            redacted = bool(ai.additional_kwargs.get("security_redacted"))
-            if redacted:
-                parts.append(TextPart(content=self._messages.redacted_user_facing))
-            else:
-                reasoning = ai.additional_kwargs.get("reasoning")
-                if isinstance(reasoning, str) and reasoning:
-                    parts.append(ReasoningPart(content=reasoning))
-                parts.append(
-                    TextPart(content=ai.content if isinstance(ai.content, str) else "")
-                )
+            reasoning = ai.additional_kwargs.get("reasoning")
+            if isinstance(reasoning, str) and reasoning:
+                parts.append(ReasoningPart(content=reasoning))
+            parts.append(
+                TextPart(content=ai.content if isinstance(ai.content, str) else "")
+            )
 
         parts.extend(self._turn_artifact_parts(segment))
 
         anchor = final_ai if final_ai is not None else ai_messages[-1]
-        redacted = bool(anchor.additional_kwargs.get("security_redacted"))
-        content = (
-            self._messages.redacted_user_facing
-            if redacted
-            else (anchor.content if isinstance(anchor.content, str) else "")
-        )
         return Message(
             id=str(anchor.id),
             role="assistant",
-            content=content,
+            content=anchor.content if isinstance(anchor.content, str) else "",
             created_at=_parse_created_at(anchor.additional_kwargs.get("created_at")),
-            redacted=redacted,
             parts=parts,
         )
 

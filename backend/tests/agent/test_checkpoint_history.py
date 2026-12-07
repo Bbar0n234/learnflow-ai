@@ -4,8 +4,7 @@ The only collaborator is the checkpointer; it is болезненная гран
 Postgres/in-memory infra), so it is stubbed to return a chosen message list (or a
 miss / an error). We assert the mapping behavior: one turn (``HumanMessage`` up
 to the next) collapses into a single assistant ``Message`` with ordered
-``parts``, tool calls pair up with their ``ToolMessage`` by id, redacted
-content is swapped consistently on both ``content`` and ``parts``, and
+``parts``, tool calls pair up with their ``ToolMessage`` by id, and
 ``created_at`` parses; the last-AI lookup skips tool-call turns.
 """
 
@@ -16,7 +15,6 @@ from typing import Any
 
 import pytest
 from app.agent.checkpoint_history import CheckpointHistory
-from app.agent.security.types import SecurityMessages
 from app.agent.text_limits import TRUNCATION_LIMIT
 from app.services.agent_runner import (
     ArtifactPart,
@@ -51,9 +49,7 @@ class StubCheckpointer:
 
 
 def _history(messages: list[Any] | None, *, raises: bool = False) -> CheckpointHistory:
-    return CheckpointHistory(
-        StubCheckpointer(messages, raises=raises), SecurityMessages()
-    )
+    return CheckpointHistory(StubCheckpointer(messages, raises=raises))
 
 
 THREAD = uuid.uuid4()
@@ -116,27 +112,6 @@ async def test_history_groups_a_tool_call_turn_into_one_assistant_message() -> N
             result_truncated=False,
         ),
         TextPart(content="answer"),
-    ]
-
-
-@pytest.mark.unit
-async def test_history_swaps_redacted_assistant_content() -> None:
-    messages = [
-        HumanMessage(content="question", id="h1"),
-        AIMessage(
-            content="secret leaked",
-            id="a1",
-            additional_kwargs={"security_redacted": True},
-        ),
-    ]
-
-    result = await _history(messages).history(THREAD)
-
-    assistant_message = result[-1]
-    assert assistant_message.redacted is True
-    assert assistant_message.content == SecurityMessages().redacted_user_facing
-    assert assistant_message.parts == [
-        TextPart(content=SecurityMessages().redacted_user_facing)
     ]
 
 
@@ -336,30 +311,6 @@ async def test_history_user_messages_carry_no_parts() -> None:
     result = await _history(messages).history(THREAD)
 
     assert result[0].parts == []
-
-
-@pytest.mark.unit
-async def test_history_redacted_turn_hides_its_reasoning_too() -> None:
-    # Redaction policy is all-or-nothing: showing the "harmless" half of the
-    # message that triggered the block would be a narrower policy than the one
-    # already applied to ``content``.
-    messages = [
-        HumanMessage(content="q", id="h1"),
-        AIMessage(
-            content="secret leaked",
-            id="a1",
-            additional_kwargs={
-                "security_redacted": True,
-                "reasoning": "here is how I would leak it",
-            },
-        ),
-    ]
-
-    result = await _history(messages).history(THREAD)
-
-    assert result[1].parts == [
-        TextPart(content=SecurityMessages().redacted_user_facing)
-    ]
 
 
 @pytest.mark.unit

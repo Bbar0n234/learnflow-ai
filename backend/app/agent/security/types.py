@@ -123,7 +123,6 @@ class LLMClassifierConfig(BaseModel):
 
 
 class SecurityMessages(BaseModel):
-    redacted_user_facing: str = "[Сообщение скрыто в целях безопасности]"
     redacted_tool_result: str = "[Tool result blocked by security policy]"
 
 

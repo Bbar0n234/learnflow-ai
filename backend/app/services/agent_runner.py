@@ -115,7 +115,6 @@ class Message:
     role: str
     content: str
     created_at: datetime | None = None
-    redacted: bool = False
     parts: list[Part] = field(default_factory=list)
     attachments: list[AttachmentRef] = field(default_factory=list)
 

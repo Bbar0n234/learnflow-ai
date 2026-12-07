@@ -27,7 +27,7 @@ from app.agent.graph_factory import GraphFactory
 from app.agent.heartbeat import HeartbeatPacer
 from app.agent.prompt_builder import render_attachment_note
 from app.agent.security.canary import generate_canary_token
-from app.agent.stream_events import StreamEventMapper, TokenChunkMapper
+from app.agent.stream_events import TokenChunkMapper
 from app.agent.subagents import SUBAGENT_TAG
 from app.agent.tracing import AgentRunTracer
 from app.repositories.settings import SettingsRepository
@@ -42,10 +42,8 @@ class LangGraphAgentRunner:
 
     Side concerns are delegated to collaborators: ``AgentRunTracer``
     (Langfuse spans),
-    ``CheckpointHistory`` (checkpointer reads/mapping), ``StreamEventMapper``
-    (graph updates → SSE events, one fresh instance per run — see
-    ``_event_mapper_factory``), ``TokenChunkMapper`` (messages-channel
-    chunks → SSE events, one fresh instance per run — see
+    ``CheckpointHistory`` (checkpointer reads/mapping), ``TokenChunkMapper``
+    (messages-channel chunks → SSE events, one fresh instance per run — see
     ``_token_mapper_factory``), ``HeartbeatPacer`` (silence heartbeats +
     responsive cancellation).
     """
@@ -58,7 +56,6 @@ class LangGraphAgentRunner:
         history: CheckpointHistory,
         error_messages: ErrorMessagesConfig,
         *,
-        event_mapper_factory: Callable[[], StreamEventMapper] | None = None,
         heartbeat_pacer: HeartbeatPacer | None = None,
         token_mapper_factory: Callable[[], TokenChunkMapper] | None = None,
         tool_resolver: Any | None = None,
@@ -77,13 +74,10 @@ class LangGraphAgentRunner:
         # constructing this class directly) degrades instead of breaking.
         self._prompt_fragments = prompt_fragments or PromptFragmentsConfig()
         self._heartbeat_pacer = heartbeat_pacer or HeartbeatPacer()
-        # Factories, not shared instances: both mappers accumulate per-run
-        # state (``TokenChunkMapper`` — tool-call chunk assembly;
-        # ``StreamEventMapper`` — announced-but-unresolved call ids for
-        # ``tool_call_cancelled``), so each ``stream()`` call must get its own
-        # (conventions.md § module state — no shared/module-level mutable
-        # state across concurrent runs).
-        self._event_mapper_factory = event_mapper_factory or StreamEventMapper
+        # Factory, not a shared instance: ``TokenChunkMapper`` accumulates
+        # per-run state (tool-call chunk assembly), so each ``stream()`` call
+        # must get its own (conventions.md § module state — no
+        # shared/module-level mutable state across concurrent runs).
         self._token_mapper_factory = token_mapper_factory or TokenChunkMapper
         self._tool_resolver = tool_resolver
         self._canary_secret = canary_secret
@@ -157,7 +151,6 @@ class LangGraphAgentRunner:
             client_disconnected = False
             full_response = ""
             token_mapper = self._token_mapper_factory()
-            event_mapper = self._event_mapper_factory()
 
             with self._tracer.run(
                 content=content,
@@ -211,7 +204,7 @@ class LangGraphAgentRunner:
                     async for mode, data in graph.astream(  # type: ignore[call-overload]
                         input_msg,
                         config,
-                        stream_mode=["messages", "updates", "custom"],
+                        stream_mode=["messages", "custom"],
                         context=context,
                     ):
                         if cancel_event.is_set():
@@ -241,23 +234,7 @@ class LangGraphAgentRunner:
                                 if token_event.type == "text_chunk":
                                     full_response += token_event.data["content"]
 
-                                if token_event.type == "tool_call_started":
-                                    # Recorded so the updates-channel mapper can
-                                    # later tell a guard cut (empty tool_calls,
-                                    # ``security_redacted``) apart from a plain
-                                    # no-tool-calls turn, and knows which
-                                    # ``call_id``s to report as
-                                    # ``tool_call_cancelled`` — the redacted
-                                    # payload itself no longer carries them.
-                                    event_mapper.note_call_announced(
-                                        token_event.data["call_id"]
-                                    )
-
                                 yield token_event
-
-                        elif mode == "updates":
-                            for event in event_mapper.updates(data):
-                                yield event
 
                         elif mode == "custom" and isinstance(data, dict):
                             custom_type = data.get("type")

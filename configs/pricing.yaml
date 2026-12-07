@@ -123,7 +123,7 @@ models:
   match_pattern: (?i)^z-ai/glm-5\.3-flash
   unit: TOKENS
   prices:
-    input: 3.56e-08
-    output: 8.15e-08
-    output_reasoning: 8.15e-08
-    input_cache_read: 3.0e-08
+    input: 3.75e-08
+    output: 1.25e-07
+    output_reasoning: 1.25e-07
+    input_cache_read: 7.5e-09

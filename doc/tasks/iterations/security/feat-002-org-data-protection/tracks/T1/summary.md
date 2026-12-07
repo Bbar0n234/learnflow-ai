@@ -249,6 +249,9 @@
 
 ## Follow-ups
 
+- У событий `agent.guard.input.*` уровень лога `warning`, а поле `severity="critical"` (`backend/app/agent/security/events.py`); план пишет рядом «(warning)». Так было и до итерации — вопрос архитектору.
+- Хелперы тестов (`make_tool`, `real_security_runtime`, `build_guard`, `blocking_answer`, `passing_answer`) лежат в `conftest.py` двух директорий; при желании перенести в `packages/testing`.
+
 - Полный lifespan приложения автотестом не покрыт: smoke собирает `create_app()` без lifespan. Пробел был и раньше; закрывает автор тестов или интеграционный прогон.
 - `doc/tech/conventions.md` § «Восстановление» описывает guard как пропускающий при сбое — расходится с `GUARD_FAIL_MODE=deny`. Для этапа E.
 - Каталог конфигов каждого экземпляра стенда должен содержать `closed-data.md`, иначе `load_security_config` падает. Передано раннеру T4.

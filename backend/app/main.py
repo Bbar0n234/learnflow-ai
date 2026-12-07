@@ -30,6 +30,13 @@ from app.agent.config import (
     load_prompt_fragments,
     load_prompts_registry,
 )
+from app.agent.enforcement import (
+    SecurityRuntime,
+    ToolPolicy,
+    origin_host,
+    read_origin,
+    stamp_origin,
+)
 from app.agent.graph_factory import GraphFactory
 from app.agent.runner import LangGraphAgentRunner
 from app.agent.security.config import load_security_config
@@ -43,8 +50,9 @@ from app.agent.security.types import (
     Checkpoint,
     Decision,
     GuardResult,
+    ToolOrigin,
 )
-from app.agent.subagents import SubagentRunner
+from app.agent.subagents import RUN_SUBAGENT_TOOL_NAME, SubagentRunner
 from app.agent.tools import (
     make_execution_tools,
     make_file_tools,
@@ -144,7 +152,9 @@ async def _validate_builtin_mcp(
 
     Fetches remote ``tools/list`` and runs the guard against the full
     metadata blob. Returns names of servers to disable (fetch failed OR the
-    guard answered ``BLOCK``). ``stdio`` / disabled servers are skipped.
+    guard answered ``BLOCK``). ``stdio`` / disabled servers are skipped. A
+    server marked ``internal: true`` sits inside the perimeter: only its
+    availability is checked, its descriptions are not.
 
     A server refused because the check did not happen (``fail_mode``) gets
     one more check after ``recheck_delay``: a brief classifier outage at
@@ -161,6 +171,8 @@ async def _validate_builtin_mcp(
             remote_tools = await fetch_remote_metadata(
                 cfg.url or "", cfg.transport, api_key, timeout
             )
+            if cfg.internal:
+                continue
             blob = serialize_mcp_meta_blob(
                 name=name,
                 transport=cfg.transport,
@@ -544,6 +556,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     if server_config.allowed_tools:
                         allowed = set(server_config.allowed_tools)
                         tools = [t for t in tools if t.name in allowed]
+                    # The origin stamp tells the tools node whose door the
+                    # tool is: an internal server's or an external service
+                    # the organization chose.
+                    origin = ToolOrigin(
+                        kind=(
+                            "org_internal" if server_config.internal else "org_external"
+                        ),
+                        server=server_name,
+                        host=origin_host(server_config.url),
+                    )
+                    for tool in tools:
+                        stamp_origin(tool, origin)
                     mcp_tools.extend(tools)
                 logger.info(
                     "mcp tools loaded",
@@ -557,6 +581,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 "mcp tools init failed, starting without external tools",
                 exc_info=True,
             )
+
+        # The app's own tools are the global tools without an origin stamp;
+        # `run_subagent` joins them below, once the subagent runner exists.
+        builtin_tool_names = {
+            t.name for t in [*internal_tools, *mcp_tools] if read_origin(t) is None
+        }
+        if agent_config.subagents is not None:
+            builtin_tool_names.add(RUN_SUBAGENT_TOOL_NAME)
+        security_runtime = SecurityRuntime(
+            guard=security_guard,
+            policy=ToolPolicy.from_config(security_config, builtin_tool_names),
+            messages=security_config.messages,
+        )
 
         # Subagents: tool `run_subagent` + SubagentRunner.
         # Skipped gracefully if `subagents` is absent from agent.yaml — same
@@ -578,8 +615,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 prompt_provider=prompt_provider,
                 settings=settings,
                 tool_pool=subagent_tool_pool,
-                security_guard=security_guard,
-                security_messages=security_config.messages,
+                security=security_runtime,
             )
             run_subagent = make_run_subagent_tool(
                 workspace,
@@ -606,13 +642,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             settings=settings,
             agent_config=agent_config,
             prompt_fragments=prompt_fragments,
-            security_messages=security_config.messages,
+            security=security_runtime,
             global_tools=global_tools,
             skills_index=skills_idx,
             checkpointer=checkpointer,
             store=store,
             prompt_provider=prompt_provider,
-            security_guard=security_guard,
         )
 
         model_resolver = ModelConfigResolver(

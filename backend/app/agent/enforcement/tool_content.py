@@ -15,6 +15,11 @@ from langchain_core.messages import BaseMessage
 
 ToolContent = str | list[Any]
 
+# Mark in ``additional_kwargs`` of the stub that replaced a tool result the
+# ``tool_result`` check refused. The stub is the system's text, not the
+# tool's: the sources of the call signals skip it.
+GUARD_REDACTED_KEY = "guard_redacted"
+
 
 def _is_text_block(block: Any) -> bool:
     return isinstance(block, str) or (
@@ -82,6 +87,7 @@ def frame_text_blocks(content: ToolContent, prefix: str, suffix: str) -> ToolCon
 
 
 __all__ = [
+    "GUARD_REDACTED_KEY",
     "ToolContent",
     "content_text",
     "frame_text_blocks",

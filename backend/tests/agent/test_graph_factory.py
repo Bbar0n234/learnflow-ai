@@ -27,6 +27,7 @@ from app.config import Settings
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
+from learnflow_testing.fakes import security_runtime
 from tests.agent.conftest import RecordingPromptProvider, tool_binding_fake
 
 
@@ -61,13 +62,12 @@ def _make_factory(
         settings=settings,
         agent_config=agent_config,
         prompt_fragments=prompt_fragments,
-        security_messages=security_messages,
+        security=security_runtime(messages=security_messages),
         global_tools=global_tools or [],
         skills_index="",
         checkpointer=checkpointer,
         store=store,
         prompt_provider=RecordingPromptProvider(),
-        security_guard=None,
         model_factory=model_factory,
     )
 

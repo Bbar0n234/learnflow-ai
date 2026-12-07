@@ -38,7 +38,7 @@ async def test_check_deterministic_hit_short_circuits_to_block() -> None:
         detectors=[UnicodeDetector()],
     )
 
-    result = await guard.check("hidden\u200binstruction", Checkpoint.TOOL_RESULT)
+    result = await guard.check("hidden\u200binstruction", Checkpoint.MCP_METADATA)
 
     assert result.decision is Decision.BLOCK
     assert result.decided_by == "deny_signal:invisible_chars"

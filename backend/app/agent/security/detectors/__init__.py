@@ -60,12 +60,12 @@ def build_detectors(config: SecurityConfig) -> list[DeterministicDetector]:
 
     On ``mcp_metadata`` the full invisible-character detector is a free rule
     (``metadata_invisible_chars``): without the classifier it is the only
-    check of tool descriptions.
+    check of tool descriptions. ``tool_result`` has no detector: invisible
+    characters in a result are removed before the check, not refused.
     """
-    checkpoints = {Checkpoint.TOOL_RESULT}
-    if config.free_rules.metadata_invisible_chars:
-        checkpoints.add(Checkpoint.MCP_METADATA)
-    return [UnicodeDetector(frozenset(checkpoints))]
+    if not config.free_rules.metadata_invisible_chars:
+        return []
+    return [UnicodeDetector(frozenset({Checkpoint.MCP_METADATA}))]
 
 
 def build_call_signals(

@@ -45,6 +45,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
+from learnflow_testing.fakes import security_runtime
 from structlog.testing import capture_logs
 from tests.agent.conftest import (
     RaisingFakeChatModel,
@@ -80,7 +81,7 @@ def _make_runner(
     tools: list[Any] | None = None,
     guard: Any | None = None,
 ) -> LangGraphAgentRunner:
-    """Build a runner; ``guard`` is handed to the graph factory (``None`` = no guard)."""
+    """Build a runner; ``guard`` goes into the security runtime (``None`` = a passing stub)."""
     settings = Settings()
     agent_config: AgentConfig = load_agent_config().model_copy(
         update={"summarization": None}
@@ -95,13 +96,12 @@ def _make_runner(
         settings=settings,
         agent_config=agent_config,
         prompt_fragments=prompt_fragments,
-        security_messages=security_messages,
+        security=security_runtime(guard, messages=security_messages),
         global_tools=tools or [],
         skills_index="",
         checkpointer=checkpointer,
         store=store,
         prompt_provider=prompt_provider,
-        security_guard=guard,
         model_factory=lambda s, mc: model,
     )
     history = CheckpointHistory(checkpointer)
@@ -320,6 +320,7 @@ async def test_subagent_steps_reach_the_parent_stream_with_parent_call_id(
         prompt_provider=RecordingPromptProvider(),
         settings=cast(Any, object()),  # only forwarded to the faked model factory
         tool_pool={"remember": remember},
+        security=security_runtime(),
     )
     run_subagent_tool = make_run_subagent_tool(
         cast(Any, None),  # workspace: only used for input_artifact_paths

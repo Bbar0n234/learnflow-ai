@@ -43,6 +43,7 @@ from app.agent.tools.subagents import make_run_subagent_tool
 from langchain_core.messages import AIMessage
 from langchain_core.tools import StructuredTool, tool
 from langgraph.prebuilt import ToolRuntime
+from learnflow_testing.fakes import security_runtime
 
 from tests.subagents.conftest import (
     CapturingModel,
@@ -134,7 +135,7 @@ def _make_runner(
         prompt_provider=RecordingPromptProvider(),
         settings=cast(Any, object()),  # only forwarded to the faked model factory
         tool_pool={subagent_tool.name: subagent_tool},
-        security_guard=security_guard,
+        security=security_runtime(security_guard),
     )
 
 

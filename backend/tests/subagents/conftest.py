@@ -35,13 +35,14 @@ from app.agent.security.types import (
     Checkpoint,
     Decision,
     GuardResult,
+    SecurityMessages,
     SignalContext,
 )
 from app.agent.subagents.graph import build_subagent_graph, compile_subagent_graph
 from app.infra.prompt_provider import PromptProvider
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.tools import BaseTool
-from learnflow_testing.fakes import StubGuard, guard_result
+from learnflow_testing.fakes import StubGuard, guard_result, security_runtime
 
 # --- config fixtures --------------------------------------------------------
 
@@ -185,8 +186,9 @@ def subagent_react_graph() -> Callable[..., Any]:
             system_prompt=system_prompt,
             tools=tools,
             max_tokens=max_tokens,
-            security_guard=guard,
-            tool_result_stub=stub,
+            security=security_runtime(
+                guard, messages=SecurityMessages(redacted_tool_result=stub)
+            ),
         )
         return compile_subagent_graph(builder, checkpointer=False)
 

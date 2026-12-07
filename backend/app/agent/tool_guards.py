@@ -1,6 +1,6 @@
 """Shared ToolNode/guard building blocks for the main graph and subagent graphs.
 
-Extracted out of ``app.agent.graph`` (T1.5, feat-011) so that
+Extracted out of ``app.agent.graph`` so that
 ``app.agent.subagents.graph`` can reuse them without a circular import:
 ``app.agent.graph`` itself imports ``app.agent.tools.ks_helpers``, and
 ``app.agent.tools.__init__`` eagerly imports ``app.agent.tools.subagents``,
@@ -10,8 +10,10 @@ which imports ``app.agent.subagents`` (package) -> ``subagents.runner`` ->
 module. This module has no dependency on ``app.agent.tools``/
 ``app.agent.subagents``, so both graph builders can import it safely.
 
-Fail-safe redact semantics: a tool-result injection swaps the content for a
-stub and the cycle continues; the thread is never blocked. Both graphs reuse
+Every tool result is cleaned of invisible characters and, unless it comes
+from an internal organization server, checked at ``tool_result``. An
+injection swaps the content for a stub and the cycle continues; the thread is
+never blocked. Both graphs reuse
 the same building block: the TOOL_RESULT check runs in the tools node via
 :func:`execute_tools_guarded`, once per tool call — see its docstring for why
 that node and not the next one, and why per call and not per batch.
@@ -25,30 +27,34 @@ it protects is deliberate; see conventions/agent.md § Agent Runtime.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import Any
 
 import structlog
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.runnables import Runnable
+from langchain_core.tools import BaseTool
 from langgraph.config import get_config
 from siem_contracts import AGENT_GUARD_DEGRADED
 
+from app.agent.enforcement.origin import read_origin
+from app.agent.enforcement.policy import SecurityRuntime
+from app.agent.enforcement.tool_content import (
+    GUARD_REDACTED_KEY,
+    map_text_blocks,
+    message_text,
+)
 from app.agent.security.detectors.unicode import (
-    INVISIBLE_CHARS_SIGNAL,
     invisible_codepoints,
     sanitize_invisible_chars,
 )
-from app.agent.security.guard import SecurityGuard
 from app.agent.security.types import (
     DECIDED_BY_FAIL_MODE,
     CheckedCall,
     Checkpoint,
     Decision,
-    GuardResult,
     SignalContext,
-    deny_signal,
 )
 
 logger = structlog.get_logger()
@@ -57,21 +63,6 @@ _TOOL_ERROR_MESSAGE = (
     "Tool execution failed; the requested operation could not be completed. "
     "Please try a different approach or rephrasing the request."
 )
-
-# Tools whose result is *program output*, not prose: whatever a job printed to
-# stdout/stderr. An invisible-character hit there is normal — a BOM off a file,
-# soft hyphens out of extracted PDF text, PUA glyphs from a font — while the
-# attack the Unicode layer defends against (an instruction hidden in
-# zero-width characters) is neutralised outright by deleting those characters.
-# So for these two the policy is sanitize-and-continue instead of
-# redact: the user keeps the result and the thread, the invisible
-# channel is still closed. Every other tool and every other detector keeps the
-# stub (doc/security/architecture.md § Unicode).
-#
-# Hardcoded here, not in `Settings`: which tools run untrusted programs is a
-# property of the tool set, not of the environment (conventions.md § Env vs
-# константы). Names come from `app.agent.tools.registry`.
-_INVISIBLE_CHAR_SANITIZED_TOOLS = frozenset({"execute_code", "run_command"})
 
 
 def handle_tool_error(exc: Exception) -> str:
@@ -133,73 +124,64 @@ def _state_messages(state: Any) -> list[Any] | None:
     return None
 
 
-def _is_sanitizable_unicode_hit(message: ToolMessage, result: GuardResult) -> bool:
-    """Whether this hit is answered by sanitizing rather than by redacting.
+def _clean_invisible_chars(message: ToolMessage) -> ToolMessage:
+    """Drop invisible characters from every text block of a tool result.
 
-    Three conditions, all necessary: the invisible-chars signal is what fired
-    (the classifier keeps the stub), the result came from a
-    tool that runs untrusted programs, and its content is plain text — a
-    non-``str`` content is a block shape this must not rewrite into a string.
+    The cleanup applies to every tool alike: an invisible character is
+    ordinary in program output and extracted text, and an instruction hidden
+    in such characters is gone once they are. The list of blocks stays a list.
     """
-    return (
-        result.decided_by == deny_signal(INVISIBLE_CHARS_SIGNAL)
-        and message.name in _INVISIBLE_CHAR_SANITIZED_TOOLS
-        and isinstance(message.content, str)
+    codepoints = invisible_codepoints(message_text(message))
+    if not codepoints:
+        return message
+    logger.info(
+        "tool_result invisible chars sanitized",
+        tool=message.name,
+        codepoints=codepoints[:20],
+    )
+    return message.model_copy(
+        update={"content": map_text_blocks(message.content, sanitize_invisible_chars)}
     )
 
 
 async def guard_tool_result(
     message: ToolMessage,
-    guard: SecurityGuard,
-    tool_result_stub: str,
+    *,
+    security: SecurityRuntime,
+    tool: BaseTool | None,
 ) -> ToolMessage:
-    """Check one tool result; return it, its sanitized copy, or its redacted stub.
+    """Clean one tool result, check it, and return it or its redacted stub.
 
-    One result, one classifier call — the unit of the check is a single tool
-    call, so a result can neither be skipped (there is no batch to fall out of)
-    nor judged twice. The teacher's history is not part of this check: the
-    question here is whether the text addresses the agent, not what was asked.
-
-    *Invisible-char sanitizing.* A Unicode hit on the output of a tool in
-    ``_INVISIBLE_CHAR_SANITIZED_TOOLS`` is answered by deleting the offending
-    codepoints and letting the (now harmless) text through — no stub. The hit is still logged as a security event by the guard
-    itself, codepoints included; only the *reaction* differs. The sanitized
-    text is then re-checked: the first check short-circuited at the signal, so
-    nothing past it has judged this buffer — a payload must not buy itself a
-    pass on the classifier by carrying a BOM.
+    One result, one check — the unit is a single tool call, so a result can
+    neither be skipped (there is no batch to fall out of) nor judged twice.
+    The cleanup runs first, so the check judges the text the model will see.
+    Results of an internal organization server are cleaned but not checked.
+    The teacher's history is not part of this check: the question here is
+    whether the text addresses the agent, not what was asked.
     """
-    content = (
-        message.content if isinstance(message.content, str) else str(message.content)
-    )
+    policy = security.policy
+    if policy.invisible_chars_cleanup:
+        message = _clean_invisible_chars(message)
+
+    origin = read_origin(tool)
+    if not policy.checks_result(origin):
+        return message
+
+    name = message.name or ""
     signal_context = SignalContext(
-        call=CheckedCall(tool=message.name or "", tool_call_id=message.tool_call_id)
+        call=CheckedCall(
+            tool=name,
+            origin=origin,
+            trust=policy.trust_of(name, origin),
+            tool_call_id=message.tool_call_id,
+        )
     )
-    result = await guard.check(
-        content,
+    result = await security.guard.check(
+        message_text(message),
         Checkpoint.TOOL_RESULT,
         history=None,
         signal_context=signal_context,
     )
-
-    if result.decision == Decision.BLOCK and _is_sanitizable_unicode_hit(
-        message, result
-    ):
-        codepoints = invisible_codepoints(content)
-        content = sanitize_invisible_chars(content)
-        logger.warning(
-            "tool_result invisible chars sanitized",
-            tool=message.name,
-            codepoints=codepoints[:20],
-        )
-        result = await guard.check(
-            content,
-            Checkpoint.TOOL_RESULT,
-            history=None,
-            signal_context=signal_context,
-        )
-        if result.decision != Decision.BLOCK:
-            return message.model_copy(update={"content": content})
-
     if result.decision != Decision.BLOCK:
         return message
 
@@ -212,12 +194,14 @@ async def guard_tool_result(
     # next to it — the poisoned text never enters the state at all. ``id`` is
     # carried over as-is: the message has not passed through ``add_messages``
     # yet, so it may still be unset, and the replacement must not invent one.
+    # ``guard_redacted`` keeps the stub out of the sources of the call signals.
     return ToolMessage(
         id=message.id,
         tool_call_id=message.tool_call_id,
         name=message.name,
-        content=tool_result_stub,
-        additional_kwargs=message.additional_kwargs,
+        content=security.messages.redacted_tool_result,
+        status=message.status,
+        additional_kwargs={**message.additional_kwargs, GUARD_REDACTED_KEY: True},
     )
 
 
@@ -291,8 +275,8 @@ async def _run_and_check(
     node_input: Any,
     config: Any,
     *,
-    guard: SecurityGuard | None,
-    tool_result_stub: str,
+    security: SecurityRuntime,
+    tools_by_name: Mapping[str, BaseTool],
     on_result: Callable[[ToolMessage], None] | None,
 ) -> Any:
     """Run the tools node over one input and check+report each result it yields."""
@@ -309,12 +293,11 @@ async def _run_and_check(
         # unchecked, so it degrades *loudly* instead of opening in silence
         # (conventions.md § «Восстановление: fail-safe vs fail-secure» —
         # деградация guard всегда наблюдаема).
-        if guard is not None:
-            _log_guard_degraded(
-                "tool_result guard skipped: unrecognised tools output",
-                reason="unsupported_tools_output",
-                output_type=type(result).__name__,
-            )
+        _log_guard_degraded(
+            "tool_result guard skipped: unrecognised tools output",
+            reason="unsupported_tools_output",
+            output_type=type(result).__name__,
+        )
         return result
 
     checked: list[Any] = []
@@ -322,8 +305,11 @@ async def _run_and_check(
         if not isinstance(message, ToolMessage):
             checked.append(message)
             continue
-        if guard is not None:
-            message = await guard_tool_result(message, guard, tool_result_stub)
+        message = await guard_tool_result(
+            message,
+            security=security,
+            tool=tools_by_name.get(message.name or ""),
+        )
         checked.append(message)
         if on_result is not None:
             # Reported only here, after the check and before this coroutine
@@ -339,8 +325,8 @@ async def execute_tools_guarded(
     tool_node: Runnable[Any, Any],
     state: Any,
     *,
-    guard: SecurityGuard | None,
-    tool_result_stub: str,
+    security: SecurityRuntime,
+    tools_by_name: Mapping[str, BaseTool],
     on_result: Callable[[ToolMessage], None] | None = None,
 ) -> Any:
     """Run the tools node per tool call, checking and reporting each result on its own.
@@ -366,6 +352,10 @@ async def execute_tools_guarded(
     turns, in exchange for a feed that tells the truth about what has and has
     not finished. Do not "optimise" it back into a batch.
 
+    ``tools_by_name`` is the tool set of the node (``ToolNode.tools_by_name``):
+    a result is matched to its tool by name, and the tool's origin stamp
+    decides whether the result is checked.
+
     ``on_result`` receives one final, checked ``ToolMessage`` at a time — the
     hook both graphs report their ``tool_result`` through, which is why the
     reporting cannot live in the subagent's tool proxy (``subagents/runner.py``):
@@ -384,20 +374,19 @@ async def execute_tools_guarded(
         # dataclass state schema without ``messages``). Every result is still
         # checked, but the batch cannot be split per call, which is a
         # degradation and is reported as one.
-        if guard is not None:
-            _log_guard_degraded(
-                "tool_result guard degraded: state history unreadable",
-                reason="state_history_unreadable",
-                state_type=type(state).__name__,
-            )
+        _log_guard_degraded(
+            "tool_result guard degraded: state history unreadable",
+            reason="state_history_unreadable",
+            state_type=type(state).__name__,
+        )
         history = []
 
     run = partial(
         _run_and_check,
         tool_node,
         config=config,
-        guard=guard,
-        tool_result_stub=tool_result_stub,
+        security=security,
+        tools_by_name=tools_by_name,
         on_result=on_result,
     )
 

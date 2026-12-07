@@ -37,7 +37,7 @@ from langgraph.graph import START, MessagesState, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
-from app.agent.security.guard import SecurityGuard
+from app.agent.enforcement.policy import SecurityRuntime
 from app.agent.tool_guards import (
     execute_tools_guarded,
     handle_tool_error,
@@ -50,17 +50,16 @@ def build_subagent_graph(
     tools: list[BaseTool],
     max_tokens: int,
     *,
-    security_guard: SecurityGuard | None = None,
-    tool_result_stub: str = "",
+    security: SecurityRuntime,
     report_tool_result: Callable[[ToolMessage], None] | None = None,
 ) -> StateGraph[Any, Any, Any, Any]:
     """Build the subagent ReAct ``StateGraph``.
 
-    In-cycle guard checks reuse the main graph's fail-safe redact semantics
-    (``app.agent.tool_guards``): a poisoned tool result is swapped for
-    ``tool_result_stub`` and the cycle continues (``execute_tools_guarded``,
-    inside the tools node). The check is skipped when ``security_guard`` is
-    ``None`` — consistent with the main graph (guard disabled globally).
+    Tool results go through the same path as in the main graph
+    (``app.agent.tool_guards``): every result is cleaned of invisible
+    characters, and a poisoned one is swapped for the stub from
+    ``security.messages`` while the cycle continues (``execute_tools_guarded``,
+    inside the tools node).
 
     ``report_tool_result`` is called with each checked result the moment its
     own call finishes — the hook ``SubagentRunner`` uses to put nested
@@ -95,8 +94,8 @@ def build_subagent_graph(
         return await execute_tools_guarded(
             tool_node,
             state,
-            guard=security_guard,
-            tool_result_stub=tool_result_stub,
+            security=security,
+            tools_by_name=tool_node.tools_by_name,
             on_result=report_tool_result,
         )
 

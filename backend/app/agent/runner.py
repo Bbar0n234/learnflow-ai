@@ -181,13 +181,17 @@ class LangGraphAgentRunner:
                     human_kwargs["text"] = content
                     human_kwargs["attachments"] = attachment_refs
 
+                # The same text goes to ``teacher_messages``: compaction may
+                # drop the ``HumanMessage``, the channel keeps the teacher's
+                # words for the security check of tool calls.
                 input_msg = {
                     "messages": [
                         HumanMessage(
                             content=model_text,
                             additional_kwargs=human_kwargs,
                         )
-                    ]
+                    ],
+                    "teacher_messages": [model_text],
                 }
 
                 try:

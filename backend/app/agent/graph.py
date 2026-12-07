@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import operator
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
 import structlog
 from langchain_core.language_models import BaseChatModel
@@ -21,9 +22,8 @@ from langgraph.runtime import Runtime
 
 from app.agent.agent_events import emit_agent_event
 from app.agent.config import AgentConfig, PromptFragmentsConfig
+from app.agent.enforcement.policy import SecurityRuntime
 from app.agent.prompt_builder import build_system_message, compose_for_llm
-from app.agent.security.guard import SecurityGuard
-from app.agent.security.types import SecurityMessages
 from app.agent.stream_events import make_tool_result_reporter
 from app.agent.tool_guards import (
     execute_tools_guarded,
@@ -36,6 +36,19 @@ from app.infra.llm import extract_usage
 from app.infra.prompt_provider import PromptProvider
 
 logger = structlog.get_logger()
+
+
+class AgentState(MessagesState):
+    """The main graph's state: the conversation plus the teacher's own words.
+
+    ``teacher_messages`` holds the text of every teacher message in the order
+    the turns came, as the runner wrote it on entry to each turn. Compaction
+    removes messages from ``messages`` only; this channel keeps what the
+    teacher asked for, which the security check of tool calls reads. A
+    thread checkpointed before the channel existed reads it as ``[]``.
+    """
+
+    teacher_messages: Annotated[list[str], operator.add]
 
 
 @dataclass
@@ -161,14 +174,12 @@ def build_graph(
     tools: list[Any],
     agent_config: AgentConfig,
     prompt_fragments: PromptFragmentsConfig,
-    security_messages: SecurityMessages,
+    security: SecurityRuntime,
     skills_index: str = "",
     summarization_model: BaseChatModel | None = None,
     prompt_provider: PromptProvider | None = None,
-    security_guard: SecurityGuard | None = None,
 ) -> StateGraph[Any, Any, Any, Any]:
     bound_model = model.bind_tools(tools)
-    tool_result_stub = security_messages.redacted_tool_result
 
     # Map tool name -> description for MCP user-installed section rendering.
     tools_by_name: dict[str, str] = {}
@@ -178,7 +189,7 @@ def build_graph(
             continue
         tools_by_name[name] = getattr(t, "description", "") or ""
 
-    async def agent_node(state: MessagesState, runtime: Runtime[AgentContext]) -> dict:
+    async def agent_node(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
         # No TOOL_RESULT pre-guard here: that check belongs to the ``tools``
         # node, whose output is what both the wire and the checkpoint see
         # (``execute_tools_guarded``). By the time a batch reaches this node it
@@ -265,7 +276,7 @@ def build_graph(
 
     tool_node = ToolNode(tools, handle_tool_errors=handle_tool_error)
 
-    async def tools_node(state: MessagesState, runtime: Runtime[AgentContext]) -> Any:
+    async def tools_node(state: AgentState, runtime: Runtime[AgentContext]) -> Any:
         """``ToolNode`` + the TOOL_RESULT guard + the report, as one node named ``tools``.
 
         The node keeps its name because ``tools_condition`` (routing) addresses
@@ -281,12 +292,12 @@ def build_graph(
         return await execute_tools_guarded(
             tool_node,
             state,
-            guard=security_guard,
-            tool_result_stub=tool_result_stub,
+            security=security,
+            tools_by_name=tool_node.tools_by_name,
             on_result=make_tool_result_reporter(runtime.stream_writer),
         )
 
-    builder = StateGraph(MessagesState, context_schema=AgentContext)
+    builder = StateGraph(AgentState, context_schema=AgentContext)
     builder.add_node("agent", agent_node)
     builder.add_node("tools", tools_node)
     builder.add_edge(START, "agent")

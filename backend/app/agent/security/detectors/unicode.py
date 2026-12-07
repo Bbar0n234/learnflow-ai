@@ -51,8 +51,8 @@ def sanitize_invisible_chars(text: str) -> str:
     Removal, not replacement: the characters carry no visible glyph, so
     deleting them leaves the text a human (and the model) reads exactly as
     before, minus the channel an invisible instruction would travel through.
-    Callers decide *when* this is the right answer instead of a redaction —
-    see ``app.agent.tool_guards`` § invisible-char sanitizing.
+    The tools node applies it to every tool result
+    (``app.agent.tool_guards``, free rule ``invisible_chars_cleanup``).
     """
     if not detect_invisible_chars(text):
         return text
@@ -118,18 +118,19 @@ class DangerousCharsSignal:
         )
 
 
-_INBOUND = frozenset({Checkpoint.TOOL_RESULT, Checkpoint.MCP_METADATA})
+_METADATA_ONLY = frozenset({Checkpoint.MCP_METADATA})
 
 
 class UnicodeDetector:
-    """Every suspicious invisible character, on inbound text.
+    """Every suspicious invisible character, in tool descriptions.
 
-    ``checkpoints`` narrows where it applies; by default both inbound points.
+    Tool results are not inspected: their invisible characters are removed
+    before the check (``app.agent.tool_guards``).
     """
 
     name = "unicode"
 
-    def __init__(self, checkpoints: frozenset[Checkpoint] = _INBOUND) -> None:
+    def __init__(self, checkpoints: frozenset[Checkpoint] = _METADATA_ONLY) -> None:
         self.applies_to = checkpoints
 
     def inspect(self, content: str, ctx: SignalContext) -> SignalOutcome | None:

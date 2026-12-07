@@ -38,6 +38,7 @@ from langchain_core.outputs import ChatGenerationChunk
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.memory import InMemoryStore
+from learnflow_testing.fakes import security_runtime
 
 
 class ToolBindingFakeChatModel(GenericFakeChatModel):
@@ -296,8 +297,7 @@ def build_compiled_graph(
             tools=tools or [],
             agent_config=agent_config_no_summarization,
             prompt_fragments=prompt_fragments,
-            security_messages=security_messages,
-            security_guard=security_guard,
+            security=security_runtime(security_guard, messages=security_messages),
         )
         if interrupt_after is not None:
             return builder.compile(

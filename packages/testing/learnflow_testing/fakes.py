@@ -12,6 +12,7 @@ import json
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from app.agent.enforcement.policy import SecurityRuntime, ToolPolicy
 from app.agent.security.types import (
     DECIDED_BY_CLASSIFIER,
     DECIDED_BY_FAIL_MODE,
@@ -299,3 +300,21 @@ class StubGuard:
             decided_by=DECIDED_BY_FAIL_MODE,
             reason=SecurityMessages().check_unavailable,
         )
+
+
+def security_runtime(
+    guard: Any | None = None,
+    *,
+    policy: ToolPolicy | None = None,
+    messages: SecurityMessages | None = None,
+) -> SecurityRuntime:
+    """A ``SecurityRuntime`` for graphs under test; ``StubGuard()`` by default.
+
+    ``guard`` is duck-typed: a ``StubGuard`` or a real ``SecurityGuard``. The
+    default policy knows no built-in tools and has the cleanup switched on.
+    """
+    return SecurityRuntime(
+        guard=guard if guard is not None else StubGuard(),
+        policy=policy or ToolPolicy(),
+        messages=messages or SecurityMessages(),
+    )

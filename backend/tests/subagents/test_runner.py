@@ -39,6 +39,7 @@ from app.agent.subagents.runner import (
 )
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
+from learnflow_testing.fakes import security_runtime
 
 from tests.subagents.conftest import CapturingModel, RecordingPromptProvider
 
@@ -98,6 +99,7 @@ def _make_runner(
         prompt_provider=prompt_provider,
         settings=cast(Any, object()),  # only forwarded to the (faked) model factory
         tool_pool=tool_pool if tool_pool is not None else _fake_search_pool(),
+        security=security_runtime(),
     )
 
 

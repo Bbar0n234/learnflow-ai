@@ -37,12 +37,11 @@ from app.agent.config import (
     ResolvedModelConfig,
     SubagentSpec,
 )
+from app.agent.enforcement.policy import SecurityRuntime
 from app.agent.prompt_builder import (
     render_closed_data_section,
     render_trust_boundary_subagent_section,
 )
-from app.agent.security.guard import SecurityGuard
-from app.agent.security.types import SecurityMessages
 from app.agent.stream_events import make_tool_result_reporter
 from app.agent.subagents.graph import build_subagent_graph, compile_subagent_graph
 from app.agent.text_limits import truncate
@@ -109,6 +108,8 @@ class _LifecycleEmittingTool(BaseTool):
     ``description``/``args_schema`` are copied from ``wrapped_tool`` so
     ``bind_tools`` (schema shown to the subagent's LLM) and the subagent's
     ``ToolNode`` (name-based lookup) see the same tool the spec declared.
+    ``metadata`` is copied too: it carries the origin stamp, without which an
+    organization's tool would turn into an unknown one inside the subagent.
     Execution itself is delegated verbatim to ``wrapped_tool.ainvoke`` — this
     class never touches ``_run``/``_arun``, so whatever the real tool does
     with ``response_format``/``return_direct``/artifacts keeps working
@@ -205,6 +206,7 @@ def _wrap_tools_for_lifecycle_events(
             name=tool.name,
             description=tool.description,
             args_schema=tool.args_schema,
+            metadata=tool.metadata,
         )
         for tool in tools
     ]
@@ -216,10 +218,8 @@ class SubagentRunner:
     Holds the spec registry (``agent.yaml`` § ``subagents``) and the built-in
     tool pool subagent specs may draw ``tools`` names from. The pool is
     injected empty by default — ``main.py`` populates it from
-    ``internal_tools`` + built-in MCP tools (T1.3). ``security_guard`` is the
-    same instance the main graph uses; passing ``None`` disables the in-cycle
-    checks, mirroring the main graph's fail-open behavior when the guard is
-    disabled globally (T1.5).
+    ``internal_tools`` + built-in MCP tools. ``security`` is the same
+    runtime the main graph uses.
     """
 
     def __init__(
@@ -229,8 +229,8 @@ class SubagentRunner:
         prompt_provider: PromptProvider,
         settings: Settings,
         tool_pool: dict[str, BaseTool] | None = None,
-        security_guard: SecurityGuard | None = None,
-        security_messages: SecurityMessages | None = None,
+        *,
+        security: SecurityRuntime,
     ) -> None:
         if agent_config.subagents is None:
             raise RuntimeError(
@@ -241,13 +241,7 @@ class SubagentRunner:
         self._prompt_fragments = prompt_fragments
         self._prompt_provider = prompt_provider
         self._settings = settings
-        # ``None`` means the guard is globally disabled — the ReAct-cycle
-        # node then skips both in-cycle checks, consistent with how the main
-        # graph's ``agent_node`` treats ``security_guard=None`` (design-brief
-        # is silent on a disabled guard; matching the main graph's fail-open
-        # behavior here, not inventing a stricter policy for subagents).
-        self._security_guard = security_guard
-        self._security_messages = security_messages or SecurityMessages()
+        self._security = security
 
         pool = dict(tool_pool or {})
         pool.pop(RUN_SUBAGENT_TOOL_NAME, None)
@@ -339,8 +333,7 @@ class SubagentRunner:
             system_prompt=system_prompt,
             tools=resolved_tools,
             max_tokens=self._agent_config.context.max_tokens,
-            security_guard=self._security_guard,
-            tool_result_stub=self._security_messages.redacted_tool_result,
+            security=self._security,
             report_tool_result=report_tool_result,
         )
         checkpointer = False if spec.persistence == "none" else None

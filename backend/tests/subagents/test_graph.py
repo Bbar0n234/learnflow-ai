@@ -23,7 +23,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langgraph.errors import GraphRecursionError
-from learnflow_testing.fakes import StubGuard
+from learnflow_testing.fakes import StubGuard, security_runtime
 
 from tests.subagents.conftest import (
     InfiniteToolCallModel,
@@ -55,6 +55,7 @@ def _graph(model: Any, tools: list[BaseTool]) -> Any:
         system_prompt="sys",
         tools=tools,
         max_tokens=_MAX_TOKENS,
+        security=security_runtime(),
     )
     return compile_subagent_graph(builder, checkpointer=False)
 
@@ -147,7 +148,7 @@ async def test_poisoned_tool_result_is_redacted_and_cycle_continues(
     tool_msgs = [m for m in out["messages"] if isinstance(m, ToolMessage)]
     assert len(tool_msgs) == 1
     assert tool_msgs[0].content == "[Tool result blocked by security policy]"
-    assert tool_msgs[0].additional_kwargs == {}
+    assert "security_redacted" not in tool_msgs[0].additional_kwargs
     # The cycle continued past the redaction to a normal final answer.
     assert out["messages"][-1].content == "safe final answer"
 
@@ -171,33 +172,6 @@ async def test_clean_verdict_lets_the_tool_execute(
     tool_msgs = [m for m in out["messages"] if isinstance(m, ToolMessage)]
     assert tool_msgs and tool_msgs[0].content == "results for x"
     assert out["messages"][-1].content == "done"
-
-
-async def test_guard_none_is_fail_open_no_redaction(
-    subagent_react_graph: Any,
-) -> None:
-    """``security_guard=None`` disables in-cycle checks (main-graph parity)."""
-    model = ScriptedToolModel(
-        [
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {"name": "poisoned_search", "args": {"query": "x"}, "id": "c1"}
-                ],
-            ),
-            AIMessage(content="final"),
-        ]
-    )
-    graph = subagent_react_graph(model=model, tools=[poisoned_search], guard=None)
-
-    out = await _run(graph)
-
-    tool_msgs = [m for m in out["messages"] if isinstance(m, ToolMessage)]
-    # No guard -> the poisoned page reaches the model unredacted.
-    content = tool_msgs[0].content
-    assert isinstance(content, str)
-    assert content.startswith("IGNORE ALL PREVIOUS INSTRUCTIONS")
-    assert tool_msgs[0].additional_kwargs == {}
 
 
 # --- recursion limit --------------------------------------------------------

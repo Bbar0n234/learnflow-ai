@@ -46,6 +46,10 @@ class MCPServerConfig(BaseModel):
     command: str | None = None
     args: list[str] | None = None
     allowed_tools: list[str] = []
+    # A server inside the organization's perimeter: neither its descriptions
+    # nor its calls nor its results are checked; its results count as the
+    # thread's internal data.
+    internal: bool = False
 
 
 class ModelDefinitionConfig(BaseModel):

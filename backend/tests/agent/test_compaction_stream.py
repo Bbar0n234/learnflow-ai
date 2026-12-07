@@ -38,6 +38,7 @@ from app.services.agent_runner import StreamEvent
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
+from learnflow_testing.fakes import security_runtime
 from tests.agent.conftest import RecordingPromptProvider, tool_binding_fake
 
 pytestmark = pytest.mark.integration
@@ -80,7 +81,7 @@ def _make_runner(answers: list[str], summarizer: Any) -> LangGraphAgentRunner:
         tools=[],
         agent_config=_tiny_context_config(),
         prompt_fragments=PromptFragmentsConfig(),
-        security_messages=security_messages,
+        security=security_runtime(messages=security_messages),
         summarization_model=summarizer,
         prompt_provider=RecordingPromptProvider(),
     )

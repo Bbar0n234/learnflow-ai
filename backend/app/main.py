@@ -3,7 +3,7 @@ import hashlib
 import json
 import os
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -23,6 +23,7 @@ from app.agent.checkpoint_history import CheckpointHistory
 from app.agent.config import (
     PromptsRegistry,
     SubagentsConfig,
+    SubagentSpec,
     apply_free_rules,
     load_agent_config,
     load_error_messages,
@@ -225,11 +226,14 @@ async def _validate_builtin_mcp(
 
 
 def _validate_subagent_tool_pool(
-    subagents_config: SubagentsConfig, pool: dict[str, BaseTool]
-) -> None:
+    subagents_config: SubagentsConfig,
+    pool: dict[str, BaseTool],
+    *,
+    unavailable_servers: Collection[str] = (),
+) -> SubagentsConfig:
     """Fail-fast: every subagent spec must declare a non-empty ``tools`` list
     and every name in it must resolve in the built-in tool pool (internal
-    tools + built-in MCP tools).
+    tools + built-in MCP tools). Returns the registry the runner serves.
 
     Every subagent is a ReAct agent — an empty ``tools`` list has no runnable
     form (``bind_tools([])`` is rejected by OpenAI-compatible APIs). Both an
@@ -237,8 +241,16 @@ def _validate_subagent_tool_pool(
     as any other typo in ``configs/*.yaml`` — so they abort application
     startup instead of surfacing lazily on first ``run_subagent`` call. All
     violations are aggregated into a single error.
+
+    ``unavailable_servers`` — built-in MCP servers left out of the pool this
+    run (disabled by the description check or unreachable). Their tools
+    cannot be told from a typo, so with any such server an unknown name no
+    longer aborts startup: it is dropped from the spec's tools with an error
+    record, and a spec left without tools is dropped from the registry —
+    ``run_subagent`` then answers it as an unknown type.
     """
     problems: list[str] = []
+    registry: list[SubagentSpec] = []
     for spec in subagents_config.registry:
         if not spec.tools:
             problems.append(
@@ -246,12 +258,27 @@ def _validate_subagent_tool_pool(
             )
             continue
         unknown = [name for name in spec.tools if name not in pool]
-        if unknown:
+        if not unknown:
+            registry.append(spec)
+            continue
+        if not unavailable_servers:
             problems.append(f"{spec.name}: unknown tool name(s) {', '.join(unknown)}")
+            continue
+        kept = [name for name in spec.tools if name in pool]
+        logger.error(
+            "subagent tools dropped: built-in mcp unavailable",
+            subagent=spec.name,
+            dropped_tools=unknown,
+            unavailable_servers=sorted(unavailable_servers),
+            subagent_disabled=not kept,
+        )
+        if kept:
+            registry.append(spec.model_copy(update={"tools": kept}))
     if problems:
         raise RuntimeError(
             f"subagents config error — invalid registry: {'; '.join(problems)}"
         )
+    return subagents_config.model_copy(update={"registry": registry})
 
 
 def _seed_prompts(
@@ -541,12 +568,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         # MCP external tools (graceful degradation)
         mcp_tools: list = []
+        active_mcp: dict[str, Any] = {
+            name: cfg
+            for name, cfg in agent_config.mcp_servers.items()
+            if cfg.enabled and name not in disabled_builtin_mcp
+        }
+        loaded_mcp: set[str] = set()
         try:
-            active_mcp: dict[str, Any] = {
-                name: cfg
-                for name, cfg in agent_config.mcp_servers.items()
-                if cfg.enabled and name not in disabled_builtin_mcp
-            }
             mcp_client = create_mcp_client(
                 active_mcp, timeout=settings.mcp_timeout_seconds
             )
@@ -569,6 +597,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     for tool in tools:
                         stamp_origin(tool, origin)
                     mcp_tools.extend(tools)
+                    loaded_mcp.add(server_name)
                 logger.info(
                     "mcp tools loaded",
                     tool_count=len(mcp_tools),
@@ -581,6 +610,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 "mcp tools init failed, starting without external tools",
                 exc_info=True,
             )
+        # Servers whose tools are missing from this run: their names in the
+        # subagent registry are not a config typo.
+        unavailable_mcp = disabled_builtin_mcp | (set(active_mcp) - loaded_mcp)
 
         # The app's own tools are the global tools without an origin stamp;
         # `run_subagent` joins them below, once the subagent runner exists.
@@ -597,7 +629,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         # Subagents: tool `run_subagent` + SubagentRunner.
         # Skipped gracefully if `subagents` is absent from agent.yaml — same
-        # treatment as other optional config sections.
+        # treatment as other optional config sections — or if no subagent kept
+        # a tool.
+        subagents_config: SubagentsConfig | None = None
         if agent_config.subagents is not None:
             # Built-in pool only: internal_tools + built-in MCP tools. No
             # user-installed MCP — trust boundary (design-brief § "Tools
@@ -606,11 +640,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 t.name: t for t in [*internal_tools, *mcp_tools]
             }
             # Fail-fast: an unresolved tool name in the registry aborts
-            # startup, same severity as any other configs/*.yaml typo.
-            _validate_subagent_tool_pool(agent_config.subagents, subagent_tool_pool)
-
+            # startup, same severity as any other configs/*.yaml typo —
+            # unless a built-in server is missing this run; then its
+            # subagents lose those tools.
+            subagents_config = _validate_subagent_tool_pool(
+                agent_config.subagents,
+                subagent_tool_pool,
+                unavailable_servers=unavailable_mcp,
+            )
+            if agent_config.subagents.registry and not subagents_config.registry:
+                logger.error(
+                    "run_subagent not registered: no subagent has tools",
+                    unavailable_servers=sorted(unavailable_mcp),
+                )
+                subagents_config = None
+        if subagents_config is not None:
             subagent_runner = SubagentRunner(
-                agent_config=agent_config,
+                agent_config=agent_config.model_copy(
+                    update={"subagents": subagents_config}
+                ),
                 prompt_fragments=prompt_fragments,
                 prompt_provider=prompt_provider,
                 settings=settings,
@@ -620,7 +668,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             run_subagent = make_run_subagent_tool(
                 workspace,
                 subagent_runner,
-                agent_config.subagents.registry,
+                subagents_config.registry,
             )
             internal_tools = assemble_internal_tools(
                 skill_context_tools=skill_context_tools,

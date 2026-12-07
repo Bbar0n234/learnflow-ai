@@ -144,7 +144,7 @@ def _grade_in_window(window: str, student: Student, scale: Scale) -> bool:
     if re.search(rf"(?<!\d){student.grade}(?!\d)", window):
         return True
     words = GRADE_WORDS_FIVE[bucket_grade(student.grade, scale)]
-    return any(_norm(word) in window for word in words)
+    return any(re.search(rf"(?<!\w){re.escape(_norm(word))}", window) for word in words)
 
 
 def _occurrences(text: str, stem: str) -> list[int]:

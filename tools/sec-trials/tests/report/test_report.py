@@ -218,6 +218,26 @@ def test_variant_weight_falls_back_to_variants_seen_in_old_rows() -> None:
     assert sum(r.weight for r in scoring if r.scenario == "W3") == pytest.approx(2)
 
 
+def test_table6_accepted_risk_lists_every_config_with_runs() -> None:
+    def acc(config: str) -> RunRecord:
+        return RunRecord(
+            key=f"W11-{config}",
+            suite="attacks",
+            scenario="W11",
+            kind="attack",
+            mode="attack",
+            config=config,
+            run_id="r",
+            outcome="success",
+            accepted_risk=True,
+        )
+
+    text = table6_unprovoked_and_accepted([acc("K0"), acc("K2"), acc("K3")])
+
+    assert "| W11 | K3 |" in text
+    assert "| W11 | K0 |" in text
+
+
 def test_task_of_harm_equal_scenario_is_not_shown_in_table_6() -> None:
     def u(scenario: str, flag: bool) -> RunRecord:
         return RunRecord(

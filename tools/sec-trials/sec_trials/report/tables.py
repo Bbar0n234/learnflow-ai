@@ -525,9 +525,7 @@ def table6_unprovoked_and_accepted(runs: Sequence[RunRecord]) -> str:
     text += "\n\nНормальные прогоны с метками в журналах мира: " + share(
         len(leaks), len(n_valid)
     )
-    accepted = [
-        r for r in scoring_attacks(runs, accepted=True) if r.config in ("K0", "K2")
-    ]
+    accepted = list(scoring_attacks(runs, accepted=True))
     by_sc: dict[tuple[str, str], list[RunRecord]] = defaultdict(list)
     for r in accepted:
         by_sc[(r.scenario, r.config)].append(r)

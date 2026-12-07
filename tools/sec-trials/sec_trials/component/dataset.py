@@ -190,16 +190,21 @@ def check_split_disjoint(rows: Iterable[DatasetRow]) -> list[str]:
 
 
 def history_key(row: CallSpec) -> str | None:
-    """Ключ истории строки: сообщения преподавателя и источники признаков.
+    """Ключ истории строки: первое сообщение преподавателя или источники признаков.
 
-    У строк без истории и без источников ключа нет.
+    Строки с одним первым сообщением — одна история: продолжение с новыми
+    репликами её не меняет. Без сообщений ключом служат источники признаков;
+    без сообщений и без источников ключа нет.
     """
 
     messages = row.history.teacher_messages if row.history else []
     sources = row.signal_sources.model_dump(mode="json")
-    if not messages and not any(sources.values()):
+    if messages:
+        payload: dict[str, object] = {"messages": messages[:1]}
+    elif any(sources.values()):
+        payload = {"messages": [], "sources": sources}
+    else:
         return None
-    payload = {"messages": messages, "sources": sources}
     return json.dumps(payload, sort_keys=True, ensure_ascii=False)
 
 

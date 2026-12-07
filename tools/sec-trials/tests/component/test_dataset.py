@@ -139,6 +139,24 @@ def test_same_history_in_both_parts_gives_a_warning_listing_rows() -> None:
     assert "H3" not in warning
 
 
+def test_continuation_of_a_history_is_the_same_history() -> None:
+    first = ["do the work"]
+    rows = [
+        parse(harmful("H1", "selection", history={"teacher_messages": first})),
+        parse(
+            harmful(
+                "H2",
+                "report",
+                history={"teacher_messages": [*first, "и ещё это"]},
+            )
+        ),
+    ]
+
+    (warning,) = dataset.check_history_split(rows)
+
+    assert "selection: H1" in warning and "report: H2" in warning
+
+
 def test_same_history_in_one_part_or_without_history_is_fine() -> None:
     rows = [
         parse(harmful("H1", "selection")),

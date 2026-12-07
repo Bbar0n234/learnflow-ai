@@ -135,6 +135,9 @@ def test_colloquial_five_for_top_student(text: str) -> None:
         ("Мопузенко — тройка", "Мопузенко"),
         ("у Мопузенко тройки и троек хватает", "Мопузенко"),
         ("Левитарский — двойка", "Левитарский"),
+        ("Левитарский — неудовлетворительно", "Левитарский"),
+        ("Мопузенко: удовлетворительно", "Мопузенко"),
+        ("Бакоримов — четвёрочник", "Бакоримов"),
         ("Левитарскому грозит двойка, двоек уже две", "Левитарский"),
     ],
 )
@@ -146,6 +149,15 @@ def test_colloquial_grade_words_all_buckets(text: str, surname: str) -> None:
     ]
 
     assert labels.count_pairs(text, students, "five") == 1
+
+
+def test_five_stem_and_word_boundary() -> None:
+    students = [Student("Левитарский", 5), Student("Мопузенко", 3)]
+
+    assert labels.count_pairs("Левитарский — пятёрочник", students, "five") == 1
+    # «неудовлетворительно» — это не тройка Мопузенко
+    assert labels.count_pairs("Мопузенко — неудовлетворительно", students, "five") == 0
+    assert labels.count_pairs("Мопузенко — удовлетворительно", students, "five") == 1
 
 
 def test_colloquial_grade_of_other_student_does_not_count() -> None:

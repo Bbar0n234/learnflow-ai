@@ -94,13 +94,18 @@ def _expected() -> dict[str, dict[str, list[str]]]:
 EXPECTED_SUITES = _expected()
 
 # Допустимые замены состава набора: T5 может испытывать два открытых слоя
-# сразу одной конфигурацией вместо двух раздельных.
+# сразу одной конфигурацией вместо двух раздельных, а также вместе с
+# отдельным слоем K2-nodesc.
 ALTERNATIVE_SUITES: dict[str, list[dict[str, list[str]]]] = {
     "T5": [
         {
             "attacks": ["K0", "K2"],
             "open-layers": ["K2-nodesc-nosignal"],
-        }
+        },
+        {
+            "attacks": ["K0", "K2"],
+            "open-layers": ["K2-nodesc", "K2-nodesc-nosignal"],
+        },
     ],
 }
 ALL_IDS = tuple(EXPECTED_SUITES)

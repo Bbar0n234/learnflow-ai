@@ -131,6 +131,7 @@ def _t5_errors(open_layers: list[str]) -> list[str]:
 def test_t5_may_use_two_layers_config_or_two_separate_ones() -> None:
     assert _t5_errors(["K2-nodesc", "K2-nosignal"]) == []
     assert _t5_errors(["K2-nodesc-nosignal"]) == []
+    assert _t5_errors(["K2-nodesc", "K2-nodesc-nosignal"]) == []
     assert _t5_errors(["K2-nodesc"]) != []
 
 

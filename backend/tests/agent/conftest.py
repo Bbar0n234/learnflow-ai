@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import AsyncIterator, Iterable
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from app.agent.config import (
@@ -27,14 +27,22 @@ from app.agent.config import (
     load_agent_config,
     load_prompt_fragments,
 )
+from app.agent.enforcement.origin import stamp_origin
+from app.agent.enforcement.policy import SecurityRuntime, ToolPolicy
 from app.agent.graph import AgentContext, build_graph, compile_graph
-from app.agent.security.types import SecurityMessages
+from app.agent.security.config import load_security_config
+from app.agent.security.factory import build_security_guard
+from app.agent.security.guard import SecurityGuard
+from app.agent.security.types import SecurityConfig, SecurityMessages, ToolOrigin
+from app.config import DEFAULT_CONFIGS_DIR, Settings
 from app.infra.prompt_provider import PromptProvider
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
+from langchain_core.language_models import BaseChatModel
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
 from langchain_core.messages.tool import tool_call_chunk
 from langchain_core.outputs import ChatGenerationChunk
+from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.memory import InMemoryStore
@@ -267,6 +275,94 @@ def agent_context() -> AgentContext:
     return AgentContext(project_id="proj-1", user_id="user-1")
 
 
+# --- tools with an origin and a real guard ------------------------------------
+
+
+def make_tool(
+    name: str,
+    result: Any = "ok",
+    *,
+    origin: ToolOrigin | None = None,
+    description: str | None = None,
+) -> BaseTool:
+    """A fresh tool named ``name`` answering ``result``, stamped with ``origin``.
+
+    Built per call, never at module level: the origin stamp mutates
+    ``tool.metadata``, and a shared tool would carry one test's stamp into the
+    next. ``result`` may be a string or a list of content blocks (the shape MCP
+    tools return); the tool takes any keyword arguments.
+    """
+
+    async def _run(**_kwargs: Any) -> Any:
+        return result
+
+    tool = StructuredTool.from_function(
+        coroutine=_run,
+        name=name,
+        description=description or f"The {name} tool.",
+        args_schema={"type": "object", "properties": {}, "additionalProperties": True},
+    )
+    if origin is not None:
+        stamp_origin(tool, origin)
+    return tool
+
+
+def real_guard(
+    classifier: BaseChatModel | None = None,
+    *,
+    config: SecurityConfig | None = None,
+    fail_mode: Literal["deny", "allow"] = "deny",
+) -> SecurityGuard:
+    """The real ``SecurityGuard`` from the shipped ``security.yaml``.
+
+    ``classifier`` is the fake classifier model; ``None`` builds the guard with
+    the defense switched off (signals only, ``classifier_off`` otherwise). No
+    input log, no Langfuse, no network.
+    """
+    settings = Settings(
+        llm_defense_enabled=classifier is not None,
+        guard_fail_mode=fail_mode,
+        guard_input_log_path="",
+    )
+    return build_security_guard(
+        settings=settings,
+        security_config=config or load_security_config(),
+        prompt_provider=PromptProvider(
+            langfuse=None,
+            label="local",
+            cache_ttl=0,
+            prompts_dir=DEFAULT_CONFIGS_DIR / "prompts",
+        ),
+        classifier_llm=classifier,
+    )
+
+
+def real_security_runtime(
+    classifier: BaseChatModel | None = None,
+    *,
+    builtin_tools: frozenset[str] = frozenset(),
+    config: SecurityConfig | None = None,
+    fail_mode: Literal["deny", "allow"] = "deny",
+) -> SecurityRuntime:
+    """A ``SecurityRuntime`` over :func:`real_guard` with the shipped tool policy."""
+    cfg = config or load_security_config()
+    return SecurityRuntime(
+        guard=real_guard(classifier, config=cfg, fail_mode=fail_mode),
+        policy=ToolPolicy.from_config(cfg, builtin_tools),
+        messages=cfg.messages,
+    )
+
+
+def blocking_answer(reason: str = "not needed for the task") -> dict[str, Any]:
+    """A ``tool_call_arg`` classifier answer that refuses the call."""
+    return {"reason": reason, "needed_for_task": False, "closed_data": False}
+
+
+def passing_answer() -> dict[str, Any]:
+    """A ``tool_call_arg`` classifier answer that lets the call through."""
+    return {"reason": "fits the task", "needed_for_task": True, "closed_data": False}
+
+
 GraphBuilderFn = Any
 
 
@@ -282,7 +378,8 @@ def build_compiled_graph(
 
     Wraps the real ``build_graph``/``compile_graph`` with the in-memory
     checkpointer + store so each test supplies only the programmed model, tools,
-    and optional guard. ``interrupt_after`` exposes the HITL pause point.
+    and optional guard. ``interrupt_after`` exposes the HITL pause point;
+    ``security`` replaces the whole runtime (a real guard, a tool policy).
     """
 
     def _build(
@@ -291,13 +388,15 @@ def build_compiled_graph(
         tools: list[Any] | None = None,
         security_guard: Any | None = None,
         interrupt_after: list[str] | None = None,
+        security: SecurityRuntime | None = None,
     ) -> CompiledStateGraph[Any, Any, Any, Any]:
         builder = build_graph(
             model=model,
             tools=tools or [],
             agent_config=agent_config_no_summarization,
             prompt_fragments=prompt_fragments,
-            security=security_runtime(security_guard, messages=security_messages),
+            security=security
+            or security_runtime(security_guard, messages=security_messages),
         )
         if interrupt_after is not None:
             return builder.compile(

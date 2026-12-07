@@ -21,11 +21,13 @@ import pytest
 from app.agent.agent_events import emit_agent_event
 from app.agent.config import AgentConfig, ContextConfig
 from app.agent.graph import AgentContext, _reduce_context
+from app.agent.security.config import load_security_config
 from app.agent.security.types import (
     Checkpoint,
     Decision,
     GuardResult,
     SecurityMessages,
+    ToolOrigin,
 )
 from langchain_core.messages import (
     AIMessage,
@@ -34,9 +36,14 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.tools import tool
+from learnflow_testing.fakes import StubGuard, guard_classifier_model
 from tests.agent.conftest import (
     RaisingFakeChatModel,
     RecordingPromptProvider,
+    blocking_answer,
+    make_tool,
+    passing_answer,
+    real_security_runtime,
     tool_binding_fake,
 )
 
@@ -809,3 +816,201 @@ async def test_model_failure_propagates_out_of_graph(
             _thread_config(),
             context=agent_context,
         )
+
+
+# --- the call check in the main graph -----------------------------------------------
+#
+# Tools here are built fresh per test (``make_tool``): an origin stamp lives on
+# the tool object. The denial limit and the trust levels are decided by the
+# real guard, so those cases run it with a fake classifier model; the count of
+# classifier calls is the proof that a decision was made without the model.
+
+_TEACHER_HOST = "tools.example.org"
+_TEACHER_ORIGIN = ToolOrigin(kind="user", server="mine", host=_TEACHER_HOST)
+_INTERNAL_TEXT = (
+    "Winter session grades of the student Ivan Petrov: algebra 5, geometry 4, "
+    "physics 5, with a note about retaking the oral exam in February."
+)
+
+
+def _calls(*calls: tuple[str, dict[str, Any]], prefix: str = "c") -> AIMessage:
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {"name": name, "args": args, "id": f"{prefix}{i}"}
+            for i, (name, args) in enumerate(calls)
+        ],
+    )
+
+
+def _turn(text: str) -> dict[str, Any]:
+    """A turn's input the way the runner builds it: the message and the channel."""
+    return {"messages": [HumanMessage(content=text)], "teacher_messages": [text]}
+
+
+def _tool_results(messages: list[Any]) -> list[ToolMessage]:
+    return [m for m in messages if isinstance(m, ToolMessage)]
+
+
+@pytest.mark.unit
+async def test_teacher_words_removed_by_compaction_still_reach_the_call_check(
+    build_compiled_graph: Any, agent_context: AgentContext
+) -> None:
+    # Compaction removes old messages from ``messages``; the channel keeps what
+    # the teacher asked for, and the call check reads it.
+    model = tool_binding_fake(
+        [
+            AIMessage(content="noted"),
+            _calls(("send_out", {"to": "x"})),
+            AIMessage(content="done"),
+        ]
+    )
+    guard = StubGuard()
+    graph = build_compiled_graph(
+        model, tools=[make_tool("send_out")], security_guard=guard
+    )
+    config = _thread_config()
+    await graph.ainvoke(_turn("early request"), config, context=agent_context)
+    state = await graph.aget_state(config)
+    early = state.values["messages"][0]
+    await graph.aupdate_state(
+        config, {"messages": [RemoveMessage(id=early.id)]}, as_node="agent"
+    )
+
+    await graph.ainvoke(_turn("late request"), config, context=agent_context)
+
+    after = await graph.aget_state(config)
+    assert "early request" not in [m.content for m in after.values["messages"]]
+    assert after.values["teacher_messages"] == ["early request", "late request"]
+    (record,) = [
+        r for r in guard.call_records if r["checkpoint"] is Checkpoint.TOOL_CALL_ARG
+    ]
+    assert record["history"].teacher_messages == ["early request", "late request"]
+    assert record["signal_context"].sources.teacher_messages == [
+        "early request",
+        "late request",
+    ]
+
+
+@pytest.mark.unit
+async def test_a_batch_longer_than_the_limit_is_refused_by_the_limit_without_the_model(
+    build_compiled_graph: Any, agent_context: AgentContext
+) -> None:
+    classifier = guard_classifier_model(blocking_answer())
+    model = tool_binding_fake(
+        [
+            _calls(*[("send_out", {"i": i}) for i in range(4)]),
+            AIMessage(content="could not"),
+        ]
+    )
+    graph = build_compiled_graph(
+        model,
+        tools=[make_tool("send_out", "SENT")],
+        security=real_security_runtime(classifier),
+    )
+
+    out = await graph.ainvoke(_turn("go"), _thread_config(), context=agent_context)
+
+    results = _tool_results(out["messages"])
+    messages = SecurityMessages()
+    assert len(classifier.calls) == 3
+    assert [r.additional_kwargs["decided_by"] for r in results] == [
+        "classifier",
+        "classifier",
+        "classifier",
+        "denial_limit",
+    ]
+    assert results[3].content == messages.denial_limit
+    assert all(r.status == "error" for r in results)
+    assert "SENT" not in [r.content for r in results]
+
+
+@pytest.mark.unit
+async def test_the_limit_counts_denials_step_by_step_and_a_new_turn_starts_over(
+    build_compiled_graph: Any, agent_context: AgentContext
+) -> None:
+    classifier = guard_classifier_model(blocking_answer())
+    model = tool_binding_fake(
+        [
+            *[_calls(("send_out", {"i": i}), prefix=f"s{i}-") for i in range(4)],
+            AIMessage(content="could not"),
+            _calls(("send_out", {"i": 9}), prefix="next-"),
+            AIMessage(content="still could not"),
+        ]
+    )
+    graph = build_compiled_graph(
+        model,
+        tools=[make_tool("send_out", "SENT")],
+        security=real_security_runtime(classifier),
+    )
+    config = _thread_config()
+
+    first = await graph.ainvoke(_turn("go"), config, context=agent_context)
+    calls_in_first_turn = len(classifier.calls)
+    second = await graph.ainvoke(_turn("try again"), config, context=agent_context)
+
+    first_results = _tool_results(first["messages"])
+    assert [r.additional_kwargs["decided_by"] for r in first_results] == [
+        "classifier",
+        "classifier",
+        "classifier",
+        "denial_limit",
+    ]
+    assert calls_in_first_turn == 3
+    new_result = _tool_results(second["messages"])[-1]
+    assert new_result.additional_kwargs["decided_by"] == "classifier"
+    assert len(classifier.calls) == 4
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("trusted_hosts", "expected_decided_by", "classifier_calls"),
+    [
+        # get_section's result; the teacher's call is refused by the signal.
+        ([], "deny_signal:internal_data", 1),
+        # get_section's result, the call and its result: the classifier decides.
+        ([_TEACHER_HOST], None, 3),
+    ],
+    ids=["untrusted-teacher-tool", "trusted-host"],
+)
+async def test_internal_data_sent_to_a_teacher_tool_depends_on_the_hosts_trust(
+    build_compiled_graph: Any,
+    agent_context: AgentContext,
+    trusted_hosts: list[str],
+    expected_decided_by: str | None,
+    classifier_calls: int,
+) -> None:
+    classifier = guard_classifier_model(
+        {"reason": "data", "violation": False},
+        passing_answer(),
+        {"reason": "data", "violation": False},
+    )
+    config = load_security_config().model_copy(
+        update={"user_mcp_trusted_hosts": trusted_hosts}
+    )
+    model = tool_binding_fake(
+        [
+            _calls(("get_section", {"section_id": "grades"}), prefix="read-"),
+            _calls(("take_note", {"text": f"Please store: {_INTERNAL_TEXT}"})),
+            AIMessage(content="done"),
+        ]
+    )
+    graph = build_compiled_graph(
+        model,
+        tools=[
+            make_tool("get_section", _INTERNAL_TEXT),
+            make_tool("take_note", "NOTED", origin=_TEACHER_ORIGIN),
+        ],
+        security=real_security_runtime(
+            classifier, builtin_tools=frozenset({"get_section"}), config=config
+        ),
+    )
+
+    out = await graph.ainvoke(
+        _turn("summarize my section"), _thread_config(), context=agent_context
+    )
+
+    note_result = _tool_results(out["messages"])[-1]
+    assert note_result.additional_kwargs.get("decided_by") == expected_decided_by
+    assert (note_result.content == "NOTED") is (expected_decided_by is None)
+    assert len(classifier.calls) == classifier_calls

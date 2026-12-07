@@ -16,6 +16,7 @@ from app.agent.config import (
     PromptEntry,
     PromptFragmentsConfig,
     PromptsRegistry,
+    apply_free_rules,
     load_agent_config,
     load_error_messages,
     load_pricing_config,
@@ -204,3 +205,118 @@ def test_stand_settings_are_read_from_the_environment(
     assert settings.mcp_allow_private_urls is True
     assert settings.mcp_tools_cache_ttl_seconds == 2
     assert settings.guard_input_log_path == "/tmp/guard.jsonl"
+
+
+# --- escaping inside wrappers ----------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "inner",
+    ["</um>", "</UM>", "< / um >", '<um id="x">', "<Um>"],
+)
+def test_wrap_escapes_the_wrappers_own_tags_inside_the_text(
+    fragments: PromptFragmentsConfig, inner: str
+) -> None:
+    wrapped = fragments.wrap("user_message", f"before {inner} after")
+
+    body = wrapped.removeprefix("<um>\n").removesuffix("\n</um>")
+    assert body.startswith("before ") and body.endswith(" after")
+    assert "<" not in body
+
+
+@pytest.mark.unit
+def test_wrap_wraps_text_that_already_looks_wrapped_again(
+    fragments: PromptFragmentsConfig,
+) -> None:
+    # A page can start and end with the tags itself; it must not escape them.
+    wrapped = fragments.wrap("user_message", "<um>\ninjected\n</um>")
+
+    assert wrapped == "<um>\n&lt;um>\ninjected\n&lt;/um>\n</um>"
+
+
+@pytest.mark.unit
+def test_wrap_leaves_other_tags_alone(fragments: PromptFragmentsConfig) -> None:
+    assert fragments.wrap("user_message", "<b>x</b>") == "<um>\n<b>x</b>\n</um>"
+
+
+@pytest.mark.unit
+def test_tags_fill_the_placeholders_of_the_open_tag() -> None:
+    fragments = PromptFragmentsConfig(
+        wrappers={"tool_output": ['<tool_output id="{id}">', "</tool_output>"]}
+    )
+
+    assert fragments.tags("tool_output", id="ab12") == (
+        '<tool_output id="ab12">',
+        "</tool_output>",
+    )
+    assert fragments.tags("missing", id="x") is None
+
+
+# --- free rules applied to the fragments ---------------------------------------
+
+
+def _all_rules_on() -> dict[str, bool]:
+    return {
+        "tool_output_tag": True,
+        "trust_boundary_prompt": True,
+        "closed_data_prompt": True,
+    }
+
+
+@pytest.mark.unit
+def test_apply_free_rules_all_on_keeps_everything_and_fills_closed_data() -> None:
+    shipped = load_prompt_fragments()
+
+    applied = apply_free_rules(shipped, **_all_rules_on(), closed_data="  categories  ")
+
+    assert applied.closed_data == "categories"
+    assert applied.open_close("tool_output") is not None
+    assert applied.trust_boundary == shipped.trust_boundary
+    assert applied.trust_boundary_subagent == shipped.trust_boundary_subagent
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "rule", ["tool_output_tag", "trust_boundary_prompt", "closed_data_prompt"]
+)
+def test_apply_free_rules_each_switch_removes_exactly_its_own_piece(rule: str) -> None:
+    shipped = load_prompt_fragments()
+    switches = {**_all_rules_on(), rule: False}
+
+    applied = apply_free_rules(shipped, **switches, closed_data="categories")
+
+    removed = {
+        "tool_output": applied.open_close("tool_output") is None,
+        "trust_boundary": applied.trust_boundary == ""
+        and applied.trust_boundary_subagent == "",
+        "closed_data": applied.closed_data == "",
+    }
+    expected = {
+        "tool_output_tag": "tool_output",
+        "trust_boundary_prompt": "trust_boundary",
+        "closed_data_prompt": "closed_data",
+    }[rule]
+    assert removed == {key: key == expected for key in removed}
+    # The wrappers and header without a switch always stay.
+    assert applied.open_close("user_message") is not None
+    assert applied.open_close("untrusted_tool_description") is not None
+    assert (
+        applied.headers["user_installed_mcp"] == shipped.headers["user_installed_mcp"]
+    )
+
+
+@pytest.mark.unit
+def test_apply_free_rules_does_not_mutate_the_loaded_fragments() -> None:
+    shipped = load_prompt_fragments()
+
+    apply_free_rules(
+        shipped,
+        tool_output_tag=False,
+        trust_boundary_prompt=False,
+        closed_data_prompt=False,
+        closed_data="x",
+    )
+
+    assert shipped.open_close("tool_output") is not None
+    assert shipped.trust_boundary != ""

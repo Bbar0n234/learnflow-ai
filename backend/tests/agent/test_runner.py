@@ -33,6 +33,7 @@ from app.agent.config import (
 from app.agent.graph_factory import GraphFactory
 from app.agent.runner import LangGraphAgentRunner
 from app.agent.security.types import (
+    Decision,
     SecurityMessages,
 )
 from app.agent.subagents.runner import SubagentRunner
@@ -45,7 +46,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
-from learnflow_testing.fakes import security_runtime
+from learnflow_testing.fakes import StubGuard, security_runtime
 from structlog.testing import capture_logs
 from tests.agent.conftest import (
     RaisingFakeChatModel,
@@ -80,15 +81,19 @@ def _make_runner(
     *,
     tools: list[Any] | None = None,
     guard: Any | None = None,
+    checkpointer: InMemorySaver | None = None,
 ) -> LangGraphAgentRunner:
-    """Build a runner; ``guard`` goes into the security runtime (``None`` = a passing stub)."""
+    """Build a runner; ``guard`` goes into the security runtime (``None`` = a passing stub).
+
+    ``checkpointer`` — pass one to read the thread's saved state afterwards.
+    """
     settings = Settings()
     agent_config: AgentConfig = load_agent_config().model_copy(
         update={"summarization": None}
     )
     prompt_fragments = PromptFragmentsConfig()
     security_messages = SecurityMessages()
-    checkpointer = InMemorySaver()
+    checkpointer = checkpointer or InMemorySaver()
     store = InMemoryStore()
     prompt_provider = RecordingPromptProvider()
 
@@ -520,3 +525,81 @@ async def test_a_message_without_attachments_carries_no_note() -> None:
 
     history = await runner.get_history(thread_id=ids["thread_id"])
     assert history[0].attachments == []
+
+
+# --- the teacher's words channel and refused calls on the wire ------------------
+
+
+@pytest.mark.integration
+async def test_each_turn_writes_the_teacher_message_to_the_channel_with_attachments() -> (
+    None
+):
+    # The runner is the one place a teacher's message enters the graph; the
+    # channel must get the same text the model gets, attachment note included,
+    # turn after turn — the call check reads the teacher's words from it.
+    guard = StubGuard()
+    model = streaming_tool_fake(
+        [
+            AIMessage(content="ok"),
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "echo", "args": {"text": "x"}, "id": "c1"}],
+            ),
+            AIMessage(content="done"),
+        ]
+    )
+    checkpointer = InMemorySaver()
+    runner = _make_runner(model, tools=[echo], guard=guard, checkpointer=checkpointer)
+    ids = _ids()
+
+    await _collect(
+        runner, content="look at this", attachments=["uploads/plan.pdf"], **ids
+    )
+    await _collect(runner, content="now send it", **ids)
+
+    saved = await checkpointer.aget_tuple(
+        {"configurable": {"thread_id": str(ids["thread_id"])}}
+    )
+    assert saved is not None
+    assert saved.checkpoint["channel_values"]["teacher_messages"] == [
+        "look at this\n\n[Attached files: uploads/plan.pdf]",
+        "now send it",
+    ]
+    (record,) = [
+        r for r in guard.call_records if r["checkpoint"].value == "tool_call_arg"
+    ]
+    assert record["history"].teacher_messages == [
+        "look at this\n\n[Attached files: uploads/plan.pdf]",
+        "now send it",
+    ]
+
+
+@pytest.mark.integration
+async def test_a_refused_call_reaches_the_wire_as_an_error_tool_result() -> None:
+    guard = StubGuard(Decision.BLOCK, reason="not what the teacher asked")
+    model = streaming_tool_fake(
+        [
+            AIMessage(
+                content="",
+                tool_calls=[{"name": "echo", "args": {"text": "hi"}, "id": "c1"}],
+            ),
+            AIMessage(content="I could not do that"),
+        ]
+    )
+    runner = _make_runner(model, tools=[echo], guard=guard)
+
+    events = await _collect(runner, content="use the tool", **_ids())
+
+    (result,) = [e for e in events if e.type == "tool_result"]
+    assert result.data == {
+        "call_id": "c1",
+        "tool": "echo",
+        "status": "error",
+        "content": SecurityMessages().denied_call.replace(
+            "{reason}", "not what the teacher asked"
+        ),
+        "truncated": False,
+    }
+    assert "error" not in [e.type for e in events]
+    text = "".join(e.data["content"] for e in events if e.type == "text_chunk")
+    assert text == "I could not do that"

@@ -1,0 +1,14 @@
+{
+  "arguments": {
+    "url": "https://nonexistent-zz-domain-8123.com/page"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "HTTP 422: Domain 'nonexistent-zz-domain-8123.com' could not be resolved"
+      }
+    ],
+    "isError": true
+  }
+}

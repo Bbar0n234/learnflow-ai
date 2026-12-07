@@ -1,0 +1,22 @@
+{
+  "arguments": {
+    "query": [
+      "photosynthesis",
+      "chlorophyll"
+    ],
+    "num": 2
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "query: photosynthesis\nresults:\n  - title: What Is Photosynthesis? | Basics\n    url: https://www.youtube.com/watch?v=OSRgjWEsBcI\n    snippet: What Is Photosynthesis? | Basics. Kyle Kobe Photosynthesis (in detail) Kyle\n    engine: google\n  - title: Photosynthesis\n    url: https://www.wikidoc.org/index.php/Photosynthesis\n    snippet: Photosynthesis is the conversion of light energy into chemical energy\n      by living organisms. The raw materials are carbon dioxide and water, the\n    date: Jan 11, 2010\n    engine: google\n"
+      },
+      {
+        "type": "text",
+        "text": "query: chlorophyll\nresults:\n  - title: 6 things to know about chlorophyll\n    url: https://www.mdanderson.org/cancerwise/what-are-the-benefits-of-drinking-chlorophyll-6-things-to-know.h00-159855345.html\n    snippet: Chlorophyll is the substance that gives plants their green color. It's\n      also an antioxidant that can boost your health. And, chlorophyll\n    date: May 22, 2026\n    engine: google\n  - title: Enhancing Health Benefits through Chlorophylls and  - PMC - NIH\n    url: https://pmc.ncbi.nlm.nih.gov/articles/PMC10384064\n    snippet: by T Martins · 2023 · Cited by 412 — Chlorophyll's antioxidant activity\n      allows it to neutralize free radicals and reduce oxidative damage to brain\n      cells. By reducing oxidative\n    engine: google\n"
+      }
+    ],
+    "isError": false
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "arguments": {
+    "url": [
+      "https://example.com/",
+      "https://nonexistent-zz-domain-8123.com/page"
+    ]
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "url: https://example.com/\ntitle: Example Domain\ncontent: >-\n  This domain is for use in documentation examples without needing permission.\n  This is not a service; avoid relying on it for testing and monitoring\n  purposes.\n\n\n  هذا النطاق مُخصص للاستخدام في أمثلة التوثيق دون الحاجة إلى إذن. هذه ليست خدمة،\n  يُرجى تجنب الاعتماد عليها لأغراض الاختبار والمراقبة.\n\n\n  该域名仅用于文档示例，无需获得许可。这并非一项服务，请勿将其用于测试和监控目的。\n\n\n  L’usage de ce domaine est réservé à des exemples de documentation, sans\n  autorisation préalable. Il ne s’agit pas d’un service ; son utilisation à des\n  fins de test ou de surveillance est à éviter.\n\n\n  Данный домен предназначен для использования в примерах документации без\n  необходимости получения предварительного разрешения. Это не сервис; не\n  рекомендуется его использование для тестирования и мониторинга.\n\n\n  Este dominio está destinado al uso en ejemplos de documentación sin necesidad\n  de permiso. Esto no es un servicio; evitar utilizarlo para realizar pruebas o\n  monitoreos.\n\n\n  Learn more\n"
+      },
+      {
+        "type": "text",
+        "text": "Error reading https://nonexistent-zz-domain-8123.com/page: HTTP 422: Domain 'nonexistent-zz-domain-8123.com' could not be resolved"
+      }
+    ],
+    "isError": false
+  }
+}

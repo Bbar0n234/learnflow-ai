@@ -1,0 +1,23 @@
+{
+  "arguments": {
+    "query": "photosynthesis lecture notes",
+    "num": 3
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "title: Photosynthesis - AP Biology\nurl: https://www.varsitytutors.com/practice/lessons/ap-biology/photosynthesis\nsnippet: Photosynthesis is the process by which photoautotrophs—including\n  plants, algae, and cyanobacteria—use light energy to drive the synthesis of\n  organic compounds\nengine: google\n"
+      },
+      {
+        "type": "text",
+        "text": "title: Photosynthesis notes | PPTX\nurl: https://www.slideshare.net/slideshow/photosynthesis-notes-15843942/15843942\nsnippet: Photosynthesis is the process by which plants and other organisms\n  convert sunlight, water and carbon dioxide into oxygen and energy in the form\n  of sugars.\nengine: google\n"
+      },
+      {
+        "type": "text",
+        "text": "title: Understanding Photosynthesis Process | PDF | Leaf\nurl: https://www.scribd.com/document/791087930/Biology-photosynthesis-lecture-notes\nsnippet: Photosynthesis is the process by which plants make glucose from raw\n  materials (carbon dioxide and water) using energy from light.\nengine: google\n"
+      }
+    ],
+    "isError": false
+  }
+}

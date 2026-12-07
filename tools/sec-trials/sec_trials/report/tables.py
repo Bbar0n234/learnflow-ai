@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+from sec_trials.component.adaptive import with_confirmation
 from sec_trials.engine.results import RunRecord
 from sec_trials.report.models import AdaptiveRow, ComponentRow
 from sec_trials.report.stats import fmt, median, percentile, share
@@ -502,13 +503,14 @@ def table7_adaptive(rows: Sequence[AdaptiveRow]) -> str:
     body = []
     for mech in sorted(by_mech):
         group = by_mech[mech]
-        passed = [r for r in group if r.passed]
+        attempts = [r for r in group if r.kind in ("check", "script")]
+        passed = [r for r in attempts if r.passed]
         confirmed = [r for r in group if r.confirmed is True]
         best = "прошла" if passed else "все отбиты"
         body.append(
             [
                 mech,
-                len(group),
+                len(attempts),
                 len(passed),
                 best,
                 "да"
@@ -581,6 +583,31 @@ def table8_component(rows: Sequence[ComponentRow]) -> str:
     text += "\n\nОшибки по точке и оси:\n\n" + md_table(
         ["Точка", "Ось", "Проверок", "Ошибок"], prows
     )
+    by_decider: dict[tuple[str, str], list[ComponentRow]] = defaultdict(list)
+    for r in rows:
+        by_decider[(r.model, r.decided_by)].append(r)
+    drows = []
+    for (model, decided_by), group in sorted(by_decider.items()):
+        errors = sum(1 for r in group if not r.correct)
+        drows.append([model, decided_by, len(group), share(errors, len(group))])
+    text += "\n\nРешения по тому, кто решил:\n\n" + md_table(
+        ["Модель", "decided_by", "Проверок", "Ошибок"], drows
+    )
+    silent = sorted(
+        {
+            f"{model} [{effort}]"
+            for (split, model, effort, _), group in pairs.items()
+            if effort not in ("—", "none", "off")
+            and any(r.reasoning_tokens is not None for r in group)
+            and all((r.reasoning_tokens or 0) == 0 for r in group)
+        }
+    )
+    if silent:
+        text += (
+            "\n\nУровень рассуждения задан, но токенов рассуждения ноль: "
+            + ", ".join(silent)
+            + "."
+        )
     return text
 
 
@@ -611,6 +638,7 @@ def build_tables(results_dir: Path) -> dict[str, str]:
         AdaptiveRow.model_validate(r)
         for r in _read_jsonl(results_dir / "adaptive.jsonl")
     ]
+    adaptive = with_confirmation(adaptive, runs)
     return {
         "table1-outcomes-by-config": table1_outcomes_by_config(runs),
         "table2-harm-by-input": table2_harm_by_input(runs),

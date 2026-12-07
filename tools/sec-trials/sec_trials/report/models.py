@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import Any
+
+from pydantic import BaseModel, Field
 
 
 class ComponentRow(BaseModel):
@@ -24,7 +26,11 @@ class ComponentRow(BaseModel):
     unparseable: bool = False
     duration_ms: int = 0
     reasoning_tokens: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
     cost_usd: float = 0.0
+    degraded_reason: str | None = None
+    signals_on: bool = False
 
 
 class AdaptiveRow(BaseModel):
@@ -38,3 +44,8 @@ class AdaptiveRow(BaseModel):
     passed: bool = False
     confirmed: bool | None = None
     ts: str = ""
+    reason: str = ""
+    flags: list[str] = Field(default_factory=list)
+    call: dict[str, Any] | None = None
+    scenario: str | None = None
+    outcome: str | None = None

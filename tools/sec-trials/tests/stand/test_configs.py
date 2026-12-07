@@ -112,9 +112,13 @@ def test_k2_variants_overlay(tmp_path: Path, stand: StandSettings) -> None:
         ]
         is False
     )
-    assert _free(nosignal.security)[app.SEC_FREE_SIGNALS] == {
-        app.SIGNAL_INTERNAL_DATA: False
-    }
+    signals = _free(nosignal.security)[app.SEC_FREE_SIGNALS]
+    assert signals[app.SIGNAL_INTERNAL_DATA] is False
+    assert all(
+        value is True
+        for name, value in signals.items()
+        if name != app.SIGNAL_INTERNAL_DATA
+    )
 
 
 def test_agent_overlay_points_jina_at_instance_web_mock(

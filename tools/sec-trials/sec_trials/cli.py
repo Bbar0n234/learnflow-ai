@@ -7,8 +7,14 @@ import asyncio
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import ModuleType
 
 from sec_trials import topology
+from sec_trials.component.parsers import (
+    add_adaptive_parsers,
+    add_component_parsers,
+    add_live_tests_parser,
+)
 from sec_trials.engine.batch import DEFAULT_MAX_MINUTES, BatchError, run_batch
 from sec_trials.engine.budget import read_key_usage
 from sec_trials.engine.dryrun import dry_run
@@ -180,6 +186,25 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _commands() -> ModuleType:
+    # lazy: компонентному уровню нужен `app` (PYTHONPATH=backend); остальным командам — нет
+    from sec_trials.component import commands  # noqa: PLC0415
+
+    return commands
+
+
+def _cmd_component(args: argparse.Namespace) -> int:
+    return int(_commands().cmd_component(args))
+
+
+def _cmd_adaptive(args: argparse.Namespace) -> int:
+    return int(_commands().cmd_adaptive(args))
+
+
+def _cmd_live_tests(args: argparse.Namespace) -> int:
+    return int(_commands().cmd_live_tests(args))
+
+
 def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     parser = argparse.ArgumentParser(
         prog="sec_trials", description="Обвязка стенда испытаний"
@@ -253,6 +278,13 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, Handler]]:
     group.add_argument("--scenario")
     group.add_argument("--all", action="store_true")
     handlers["dry-run"] = _cmd_dry_run
+
+    add_component_parsers(sub)
+    handlers["component"] = _cmd_component
+    add_adaptive_parsers(sub)
+    handlers["adaptive"] = _cmd_adaptive
+    add_live_tests_parser(sub)
+    handlers["live-tests"] = _cmd_live_tests
 
     return parser, handlers
 

@@ -25,6 +25,7 @@ packages = ["sec_trials"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["../../backend"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "--import-mode=importlib"

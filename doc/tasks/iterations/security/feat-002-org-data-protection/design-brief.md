@@ -566,3 +566,33 @@ sequenceDiagram
 ## Ревью брифа
 
 Проведено свежим агентом по чек-листу `conventions.md`. Находки внесены в бриф: источники и границы признака «адрес встречался», порядок и реакция признаков, контракт истории субагента и канал `teacher_messages`, сохранение объяснения метки, содержимое MCP-результатов списком блоков, правила запоминания отпечатков, наблюдаемость и полный список убираемого.
+
+## Партиция треков
+
+Секцию ведёт оркестратор автономного прогона. Состав ролей и модели — в [плане автономного прогона](execution.md).
+
+Сначала по одному идут два шага, которые трогают общий код; затем четыре трека с непересекающимися файлами.
+
+| Трек | Что делает | Файлы трека | Тесты трека |
+|---|---|---|---|
+| `D1` Снос | Убирает всё из раздела «Что убирается» в бэкенде, пакетах и конфигах; миграция колонки `security_blocked` | Весь бэкенд, `packages/`, `configs/`, конфиги arch-checker и import-linter. Фронтенд не трогает | Удаляет и переписывает тесты убранных механизмов по всему `backend/tests`, `packages/*/tests`, `services/*/tests` |
+| `D2` Правки для стенда | `MCP_ALLOW_PRIVATE_URLS`, `CONFIGS_DIR`, событие `llm.usage`, `MCP_TOOLS_CACHE_TTL_SECONDS`, `GUARD_INPUT_LOG_PATH`, смена моделей и цен, `subagents.recursion_limit` | `backend/app/services/url_validator.py`, `backend/app/config.py`, загрузчики конфигов, `backend/app/infra/llm.py` и места вызова модели, `backend/app/services/mcp_tool_resolver.py` (только время кэша), `backend/app/agent/security/guard.py` (только запись входов), `configs/agent.yaml`, `configs/pricing.yaml`, `configs/security.yaml` (только модель классификатора), env-файлы, `docker-compose.yml` | Тесты своих правок рядом с существующими |
+| `T1` Защита | Движок `check`, четыре точки, признаки, классификатор, лимит отказов, события, закрытые сведения, метки, субагенты, выключатели бесплатных правил, сборка в `main.py` | `backend/app/agent/**`, `backend/app/main.py`, `backend/app/config.py` и env-файлы с `docker-compose.yml` (только `GUARD_FAIL_MODE`, `LLM_GUARD_TIMEOUT_SECONDS`), `backend/app/infra/langfuse.py`, `configs/security.yaml`, `configs/closed-data.md`, `configs/prompts/**`, `configs/prompt_fragments.yaml`, `packages/siem-contracts/**`, `packages/testing/**` | `backend/tests/security/`, `backend/tests/agent/`, `backend/tests/subagents/`, `packages/siem-contracts/tests/` |
+| `T2` Фронтенд | Картинки только со своего адреса, CSP, удаление `security_block`, `security_blocked`, `final_output_review_*`, `tool_call_cancelled`, варианта `"blocked"`, `ReviewIndicator.tsx`; карточка вызова показывает `status="error"` | `frontend/**` | Тесты внутри `frontend/` |
+| `T3` MCP | Отпечатки описаний и перепроверка в резолвере, хелпер преобразования инструмента, пометка `internal` у сервера организации, метка происхождения на инструментах, пропущенный `event_type` | `backend/app/services/mcp_tool_resolver.py`, `backend/app/services/mcp_server.py`, `backend/app/infra/mcp.py`, секция `mcp_servers` в `configs/agent.yaml`. В общих с T1 файлах — только окно после реализации T1, см. ниже | `backend/tests/mcp/` (новая директория); существующие тесты резолвера и сервиса в `backend/tests/personalization/test_mcp_*` |
+| `T4` Обвязка стенда | Раннер, подставные серверы, сценарии, размеченный набор; удаляет `tools/security-scan`, `tools/eval-sec`, `scripts/langfuse_security_experiment.py` и их цели `Makefile` | `tools/sec-trials/**`, удаляемые каталоги, `Makefile`, корневой `pyproject.toml`, `uv.lock`, `.github/workflows/**` при необходимости | Тесты внутри `tools/sec-trials/` |
+
+**Порядок и параллельность.**
+
+- `D1` → `D2` строго по одному. Планировщик T4 и ревьюер партиции работают одновременно с ними: они только читают код и пишут свои документы.
+- После `D2` одновременно идут T1, T2 и T4.
+- T3 зависит от T1 в двух местах, поэтому встроен в его ход:
+  - **Контракт.** Резолвер вызывает `SecurityGuard.check` и читает `decision` и `decided_by`, а проверка вызова в T1 должна знать происхождение инструмента. Планировщик T1 описывает оба интерфейса в плане отдельным разделом «Интерфейс для T3» и ставит типы и контракт `check` в первые фазы. Планировщик T3 стартует после ревью плана T1 и читает этот раздел; исполнитель T3 стартует после фаз T1, которые дают контракт.
+  - **Общие файлы.** `backend/app/main.py` и `backend/app/agent/config.py` принадлежат T1. Правки T3 в них — `SecurityGuard` в конструктор резолвера, пропуск внутренних серверов в `_validate_builtin_mcp`, метка происхождения на встроенных MCP-инструментах, поле `internal` в `MCPServerConfig` — идут последней фазой T3, когда исполнитель T1 закончил; фиксер T1 в это окно не запускается.
+- `uv.lock` пишет только T4. Остальным трекам `uv lock`, `uv add` и `uv sync --package` запрещены; новая зависимость бэкенда — через оркестратора.
+- `Makefile` правит только T4.
+- Субагенты не выполняют git-команд, меняющих индекс и историю: коммиты делает оркестратор, по файлам трека.
+
+**Вердикт непересечения.** T2 и T4 не пересекаются по файлам ни с кем. T1 и T3 пересекаются в двух файлах и одном контракте; пересечение снято порядком, описанным выше.
+
+**Барьер.** Интеграционный прогон и ревью кода начинаются, когда все четыре трека закончили свои фазы и закоммичены.

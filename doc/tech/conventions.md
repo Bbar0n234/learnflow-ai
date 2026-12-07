@@ -33,6 +33,7 @@ Scope — краткий код области работы. Типы — ана
 | integration | `int` |
 | production | `prod` |
 | infrastructure | `infra` |
+| security | `sec` |
 
 Ветка привязана к итерации из tasklist: `<scope>/<type>-<NNN>-<slug>`, где NNN — номер итерации в скоупе. Пример: `prod/feat-001-auth`, `be/fix-002-sse-reconnect`.
 

@@ -57,6 +57,6 @@ feat-003 вводит две оси per-request динамики:
 
 - `AgentRunner` хранит `GraphFactory` (не один compiled graph). Для state queries (get_history, get_last_ai_message_id) используется base graph с global tools.
 - `AgentContext` упрощается: только `project_id` и `user_id`. `model_config` и user tools не нужны в context — они запечены в graph instance.
-- Cascade resolve модели и MCP tools выполняется **до** вызова графа (в ChatService через `ModelConfigResolver` и `MCPToolResolver`). Результаты передаются в `AgentRunner.stream()` как параметры.
+- Cascade resolve модели и MCP tools выполняется **до** вызова графа, в начале хода внутри `AgentRunner.stream()`: модель — через `ModelConfigResolver` (если `model_config` не передан параметром), MCP tools — через `MCPToolResolver`.
 - `build_graph()` не меняется — уже принимает `model` и `tools` как параметры. Изменяется точка вызова: из lifespan (один раз) → per-request (в runner).
 - `agent_node` рефакторится (Track A): извлечение функций (_reduce_context, _fetch_base_prompt, _build_system_message, _invoke_llm), но без dynamic model/tool logic внутри.

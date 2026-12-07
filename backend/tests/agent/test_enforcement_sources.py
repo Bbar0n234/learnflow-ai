@@ -31,6 +31,8 @@ from app.agent.security.types import (
 )
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from learnflow_testing.fakes import guard_result
+from tests.agent.conftest import real_guard
+from tests.security.conftest import call_context
 
 pytestmark = pytest.mark.unit
 
@@ -237,3 +239,105 @@ def test_teacher_channel_reads_only_a_list_of_strings(
     state: dict[str, Any], expected: list[str]
 ) -> None:
     assert teacher_channel(state) == expected
+
+
+# --- result links of the organization's search ------------------------------------
+#
+# Only the link field of a search result makes an address "seen": a title and a
+# snippet are written by the page's author. The real search answers one YAML
+# block per result; the links are read off that structure.
+
+_RESULT = (
+    "title: Photosynthesis https://title.example/t\n"
+    "url: https://found.example/r1\n"
+    "description: see https://snippet.example/s for more"
+)
+
+
+def _links(content: Any, origin: ToolOrigin | None = _ORG_SEARCH) -> list[str]:
+    sources = _sources([_result("search_web", content)], {"search_web": origin})
+    return sources.search_links
+
+
+@pytest.mark.parametrize(
+    ("content", "links"),
+    [
+        (_RESULT, ["https://found.example/r1"]),
+        (
+            [
+                {"type": "text", "text": _RESULT},
+                {"type": "text", "text": "title: B\nurl: https://found.example/r2"},
+            ],
+            ["https://found.example/r1", "https://found.example/r2"],
+        ),
+        (
+            "results:\n- url: https://found.example/a\n  title: A\n"
+            "- url: https://found.example/b\n  title: B",
+            ["https://found.example/a", "https://found.example/b"],
+        ),
+        (
+            "- url: https://found.example/a\n- url: https://found.example/b",
+            ["https://found.example/a", "https://found.example/b"],
+        ),
+    ],
+    ids=["one-block", "block-per-result", "results-list", "plain-list"],
+)
+def test_search_links_are_the_link_fields_of_results(
+    content: Any, links: list[str]
+) -> None:
+    assert _links(content) == links
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "title: https://title.example/t\ndescription: https://snippet.example/s",
+        "title: A\ndescription: |\n  some text\n  url: https://evil.example/x\n",
+        "url: https://found.example/a\n  bad: [unclosed\n: :",
+        "No results found.",
+        "Found https://found.example/a and https://found.example/b",
+    ],
+    ids=["title-and-snippet", "block-scalar", "invalid-yaml", "no-results", "prose"],
+)
+def test_search_links_take_nothing_but_a_link_field(content: str) -> None:
+    assert _links(content) == []
+
+
+@pytest.mark.parametrize(
+    "origin", [_TEACHER, None], ids=["teacher-search-tool", "unstamped"]
+)
+def test_search_links_come_only_from_the_organizations_search(
+    origin: ToolOrigin | None,
+) -> None:
+    assert _links(_RESULT, origin) == []
+
+
+@pytest.mark.parametrize(
+    ("content", "read", "decided_by"),
+    [
+        (_RESULT, "https://found.example/r1", "seen_url"),
+        (_RESULT, "https://title.example/t", "classifier_off"),
+        (_RESULT, "https://snippet.example/s", "classifier_off"),
+        (
+            "title: A\ndescription: |\n  url: https://evil.example/x\n",
+            "https://evil.example/x",
+            "classifier_off",
+        ),
+        ("No results found.", "https://found.example/r1", "classifier_off"),
+    ],
+    ids=["link", "title", "snippet", "block-scalar", "no-results"],
+)
+async def test_only_a_result_link_lets_a_page_read_pass_free(
+    content: str, read: str, decided_by: str
+) -> None:
+    sources = _sources([_result("search_web", content)], {"search_web": _ORG_SEARCH})
+    page_reader = ToolOrigin(kind="org_external", server="reader", host="r.example")
+    content_of_call, ctx = call_context(
+        "read_url", {"url": read}, origin=page_reader, sources=sources
+    )
+
+    result = await real_guard(None).check(
+        content_of_call, Checkpoint.TOOL_CALL_ARG, signal_context=ctx
+    )
+
+    assert result.decided_by == decided_by

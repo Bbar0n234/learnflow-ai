@@ -23,6 +23,7 @@ same one ``ensure_config`` reads inside a graph node.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any
 
@@ -48,7 +49,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.runnables import Runnable, RunnableLambda
-from langchain_core.tools import BaseTool
+from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.graph import END, START, MessagesState, StateGraph, add_messages
 from langgraph.prebuilt import ToolNode
 from learnflow_testing.fakes import (
@@ -611,3 +612,82 @@ async def test_the_adapter_hands_each_wave_the_count_of_the_turn_so_far() -> Non
         for r in guard.call_records
     )
     assert counts == [(0, 1), (1, 1), (2, 3), (3, 3), (4, 3)]
+
+
+# --- a free pass leaves no mark -----------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("decided_by", "marked"),
+    [
+        ("classifier", True),
+        ("classifier_off", True),
+        ("fail_mode", True),
+        ("seen_url", False),
+    ],
+)
+async def test_only_a_pass_that_was_not_free_marks_the_result_passed(
+    decided_by: str, marked: bool
+) -> None:
+    guard = StubGuard(decided_by=decided_by)
+    graph = _tools_graph([make_tool("read_url", "page")], security_runtime(guard))
+
+    out = await graph.ainvoke(_batch(("read_url", {"url": "https://a.example/"})))
+
+    result = _results(out)["c0"]
+    assert result.content == "page"
+    assert ("guard_passed" in result.additional_kwargs) is marked
+
+
+# --- a failed check runs nothing of its wave ------------------------------------------
+
+
+class _FailingWaveGuard:
+    """``fail_me`` raises once ``wait_me`` is waiting; ``wait_me`` waits for ``release``."""
+
+    def __init__(self) -> None:
+        self.waiting = asyncio.Event()
+        self.release = asyncio.Event()
+        self.tasks: list[asyncio.Task[Any]] = []
+
+    async def check(
+        self, content: str, checkpoint: Checkpoint, **kwargs: Any
+    ) -> GuardResult:
+        task = asyncio.current_task()
+        assert task is not None
+        self.tasks.append(task)
+        call = kwargs["signal_context"].call
+        if call.tool == "fail_me":
+            await self.waiting.wait()
+            raise RuntimeError("the check failed")
+        self.waiting.set()
+        await self.release.wait()
+        return guard_result(Decision.PASS, checkpoint)
+
+
+@pytest.mark.unit
+async def test_a_failed_check_stops_the_wave_and_its_neighbour_never_runs() -> None:
+    guard = _FailingWaveGuard()
+    ran = asyncio.Event()
+
+    async def _wait_me(**_kwargs: Any) -> str:
+        ran.set()
+        return "RAN"
+
+    neighbour = StructuredTool.from_function(
+        coroutine=_wait_me,
+        name="wait_me",
+        description="Waits.",
+        args_schema={"type": "object", "properties": {}},
+    )
+    graph = _tools_graph([make_tool("fail_me"), neighbour], security_runtime(guard))
+
+    with pytest.raises(RuntimeError, match="the check failed"):
+        await graph.ainvoke(_batch(("fail_me", {}), ("wait_me", {})))
+
+    assert all(task.done() for task in guard.tasks)
+    guard.release.set()
+    await asyncio.gather(*guard.tasks, return_exceptions=True)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(ran.wait(), timeout=0.2)

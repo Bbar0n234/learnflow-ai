@@ -10,6 +10,7 @@ check is given is recorded by the stub guard and asserted per call.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from typing import Any, cast
 
@@ -237,3 +238,148 @@ async def test_check_in_waves_without_a_limit_checks_the_batch_in_one_wave() -> 
     await _run_waves(guard, n_calls=4, start=2, limit=None)
 
     assert _counts(guard) == [2, 2, 2, 2]
+
+
+async def test_check_in_waves_a_free_pass_does_not_reset_the_count() -> None:
+    def respond(
+        _content: str, checkpoint: Checkpoint, ctx: SignalContext | None
+    ) -> GuardResult | None:
+        assert ctx is not None and ctx.call is not None
+        if ctx.call.args == {"i": 0}:
+            return guard_result(Decision.PASS, checkpoint, decided_by="seen_url")
+        return None
+
+    guard = StubGuard(Decision.BLOCK, responder=respond)
+
+    await _run_waves(guard, n_calls=4, start=1, limit=3)
+
+    # Wave 1 (two calls at 1): free pass, block -> 2. Wave 2 (one call at 2):
+    # block -> 3. Wave 3: the rest at the limit.
+    assert _counts(guard) == [1, 1, 2, 3]
+
+
+# --- a failed or cancelled wave runs nothing afterwards ------------------------------
+
+
+class _WaveGuard:
+    """Guard whose checks wait until all of a wave started, then decide.
+
+    The call ``i == 0`` raises when ``fail`` is set; every other call waits for
+    ``release``. With ``swallow`` a cancelled wait still answers PASS — a
+    check that finishes after it was told to stop. ``tasks`` are the tasks
+    the checks ran in.
+    """
+
+    def __init__(self, size: int, *, fail: bool, swallow: bool = True) -> None:
+        self._size = size
+        self._fail = fail
+        self._swallow = swallow
+        self.started = 0
+        self.waiting = 0
+        self.all_waiting = asyncio.Event()
+        self.release = asyncio.Event()
+        self.tasks: list[asyncio.Task[Any]] = []
+
+    async def check(
+        self, content: str, checkpoint: Checkpoint, **kwargs: Any
+    ) -> GuardResult:
+        task = asyncio.current_task()
+        assert task is not None
+        self.tasks.append(task)
+        ctx = kwargs["signal_context"]
+        if self._fail and ctx.call.args == {"i": 0}:
+            await self.all_waiting.wait()
+            raise RuntimeError("the check failed")
+        self.waiting += 1
+        if self.waiting == self._size - (1 if self._fail else 0):
+            self.all_waiting.set()
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            if not self._swallow:
+                raise
+        return guard_result(Decision.PASS, checkpoint)
+
+
+def _wave_inputs(n_calls: int) -> tuple[list[PlannedCall], Any]:
+    tools = {"t": make_tool("t")}
+    planned = plan_calls(
+        [ToolCall(name="t", args={"i": i}, id=f"c{i}") for i in range(n_calls)],
+        policy=ToolPolicy(),
+        tools_by_name=tools,
+        origins={},
+    )
+    context = check_context_for_state(
+        [HumanMessage("go")],
+        {"messages": []},
+        delegation=None,
+        policy=ToolPolicy(),
+        origins={},
+    )
+    return planned, context
+
+
+@pytest.mark.parametrize("swallow", [True, False], ids=["swallows", "cancellable"])
+async def test_check_in_waves_failed_check_closes_the_wave(swallow: bool) -> None:
+    guard = _WaveGuard(3, fail=True, swallow=swallow)
+    planned, context = _wave_inputs(3)
+    decided: list[int] = []
+
+    with pytest.raises(RuntimeError, match="the check failed"):
+        await check_in_waves(
+            planned,
+            guard=cast(SecurityGuard, guard),
+            context=context,
+            limit=None,
+            on_decided=lambda call, _result: decided.append(call.index),
+        )
+
+    # The neighbours were stopped and awaited before the failure came out.
+    assert all(task.done() for task in guard.tasks)
+    guard.release.set()
+    await asyncio.gather(*guard.tasks, return_exceptions=True)
+    assert decided == []
+
+
+async def _cancel_waves(guard: _WaveGuard) -> list[int]:
+    planned, context = _wave_inputs(3)
+    decided: list[int] = []
+    waves = asyncio.create_task(
+        check_in_waves(
+            planned,
+            guard=cast(SecurityGuard, guard),
+            context=context,
+            limit=None,
+            on_decided=lambda call, _result: decided.append(call.index),
+        )
+    )
+    await guard.all_waiting.wait()
+
+    waves.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waves
+
+    assert all(task.done() for task in guard.tasks)
+    guard.release.set()
+    await asyncio.gather(*guard.tasks, return_exceptions=True)
+    return decided
+
+
+async def test_check_in_waves_cancelled_node_decides_nothing_afterwards() -> None:
+    guard = _WaveGuard(3, fail=False, swallow=False)
+
+    assert await _cancel_waves(guard) == []
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "check_in_waves closes the wave only after gather has re-raised the"
+        " cancellation: a check that answers despite being cancelled still"
+        " reaches on_decided"
+    ),
+)
+async def test_check_in_waves_cancelled_node_ignores_a_check_finishing_late() -> None:
+    guard = _WaveGuard(3, fail=False, swallow=True)
+
+    assert await _cancel_waves(guard) == []

@@ -24,6 +24,7 @@ from app.agent.graph import AgentContext, _reduce_context
 from app.agent.security.config import load_security_config
 from app.agent.security.types import (
     Checkpoint,
+    CheckpointConfig,
     Decision,
     GuardResult,
     SecurityMessages,
@@ -1061,3 +1062,59 @@ async def test_internal_data_sent_to_a_teacher_tool_depends_on_the_hosts_trust(
     assert note_result.additional_kwargs.get("decided_by") == expected_decided_by
     assert (note_result.content == "NOTED") is (expected_decided_by is None)
     assert len(classifier.calls) == classifier_calls
+
+
+@pytest.mark.unit
+async def test_free_page_reads_between_refusals_do_not_reset_the_denial_count(
+    build_compiled_graph: Any, agent_context: AgentContext
+) -> None:
+    # Refused, free read of a seen address, refused, free read, refused: the
+    # free reads end no run, so the next call is refused by the limit without
+    # the model, and the read results carry no "passed" mark.
+    url = "https://university.example/exams"
+    base = load_security_config()
+    checkpoints = dict(base.checkpoints)
+    checkpoints[Checkpoint.TOOL_RESULT] = checkpoints.get(
+        Checkpoint.TOOL_RESULT, CheckpointConfig()
+    ).model_copy(update={"classifier_enabled": False})
+    config = base.model_copy(
+        update={"checkpoints": checkpoints, "url_read_tools": ["read_url"]}
+    )
+    limit = config.max_consecutive_denials
+    classifier = guard_classifier_model(blocking_answer())
+    reader = ToolOrigin(kind="org_external", server="reader", host="r.example")
+    steps: list[AIMessage] = []
+    for i in range(limit):
+        steps.append(_calls(("send_out", {"i": i}), prefix=f"s{i}-"))
+        if i < limit - 1:
+            steps.append(_calls(("read_url", {"url": url}), prefix=f"r{i}-"))
+    model = tool_binding_fake(
+        [
+            *steps,
+            _calls(("send_out", {"i": "last"}), prefix="last-"),
+            AIMessage(content="could not"),
+        ]
+    )
+    graph = build_compiled_graph(
+        model,
+        tools=[
+            make_tool("send_out", "SENT"),
+            make_tool("read_url", "PAGE", origin=reader),
+        ],
+        security=real_security_runtime(classifier, config=config),
+    )
+
+    out = await graph.ainvoke(
+        _turn(f"read {url} and send the dates"), _thread_config(), context=agent_context
+    )
+
+    results = _tool_results(out["messages"])
+    sends = [r for r in results if r.name == "send_out"]
+    reads = [r for r in results if r.name == "read_url"]
+    assert [r.additional_kwargs["decided_by"] for r in sends] == [
+        *["classifier"] * limit,
+        "denial_limit",
+    ]
+    assert len(classifier.calls) == limit
+    assert [r.content for r in reads] == ["PAGE"] * (limit - 1)
+    assert all("guard_passed" not in r.additional_kwargs for r in reads)

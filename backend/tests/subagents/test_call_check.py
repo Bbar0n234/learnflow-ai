@@ -494,3 +494,141 @@ async def test_run_subagent_without_state_hands_over_no_words() -> None:
     await coroutine(agent_type="judge", task="judge", runtime=runtime)
 
     assert list(handed["teacher_messages"]) == []
+
+
+# --- the main thread's internal data -------------------------------------------------
+#
+# What the main agent read must not leave through a subagent's call either: the
+# runner hands the main thread's internal data — its results still in the
+# conversation and its ``internal_data`` channel — to the subagent's check. The
+# task and the answer of ``run_subagent`` are not internal data.
+
+_TEACHER_TOOL = ToolOrigin(kind="user", server="mine", host="tools.example.org")
+_SECTION = (
+    "Winter session grades of the student Ivan Petrov: algebra 5, geometry 4, "
+    "physics 5, with a note about retaking the oral exam in February."
+)
+_SECTION_FRAGMENT = "grades of the student Ivan Petrov: algebra 5, geometry 4"
+_TASK_TEXT = (
+    "Compare the budget lines: department budget four million two hundred "
+    "thousand approved by the academic council"
+)
+_TASK_FRAGMENT = "department budget four million two hundred thousand approved"
+_ANSWER_TEXT = (
+    "Earlier verdict: the lecture plan for week seven covers photosynthesis "
+    "in green algae and the light reactions"
+)
+_ANSWER_FRAGMENT = "lecture plan for week seven covers photosynthesis in green algae"
+
+
+def _read(name: str, content: str, call_id: str) -> list[Any]:
+    return [
+        AIMessage(content="", tool_calls=[{"name": name, "args": {}, "id": call_id}]),
+        ToolMessage(content=content, name=name, tool_call_id=call_id),
+    ]
+
+
+async def _note_decision(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    thread_state: dict[str, Any],
+    *,
+    task: str = "summarize",
+) -> str:
+    model = CapturingModel([_call("take_note", {"text": text}), AIMessage("done")])
+    runner = _runner(
+        monkeypatch,
+        model,
+        [make_tool("take_note", "NOTED", origin=_TEACHER_TOOL)],
+        real_security_runtime(None, builtin_tools=frozenset({"get_section"})),
+    )
+
+    with capture_logs() as logs:
+        await runner.run(
+            "judge", task, teacher_messages=["save notes"], thread_state=thread_state
+        )
+
+    [event] = [
+        e for e in logs if str(e.get("event_type", "")).startswith("agent.egress")
+    ]
+    assert event["metadata"]["in_subagent"] is True
+    return str(event["metadata"]["decided_by"])
+
+
+@pytest.mark.parametrize(
+    "thread_state",
+    [
+        {"messages": [HumanMessage("read"), *_read("get_section", _SECTION, "g")]},
+        {"messages": [HumanMessage("later")], "internal_data": [_SECTION]},
+    ],
+    ids=["result-in-messages", "result-in-channel"],
+)
+async def test_subagent_call_with_main_thread_internal_data_is_refused(
+    monkeypatch: pytest.MonkeyPatch, thread_state: dict[str, Any]
+) -> None:
+    decided_by = await _note_decision(
+        monkeypatch, f"Remember: {_SECTION_FRAGMENT}", thread_state
+    )
+
+    assert decided_by == "deny_signal:internal_data"
+
+
+async def test_subagent_without_thread_state_has_no_main_thread_corpus(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    decided_by = await _note_decision(monkeypatch, f"Remember: {_SECTION_FRAGMENT}", {})
+
+    assert decided_by == "classifier_off"
+
+
+@pytest.mark.parametrize(
+    "fragment", [_TASK_FRAGMENT, _ANSWER_FRAGMENT], ids=["task", "subagent-answer"]
+)
+async def test_task_and_subagent_answer_are_not_internal_data(
+    monkeypatch: pytest.MonkeyPatch, fragment: str
+) -> None:
+    thread_state = {
+        "messages": [
+            HumanMessage(_TASK_TEXT),
+            *_read("run_subagent", _ANSWER_TEXT, "sub"),
+        ],
+        "internal_data": [_SECTION],
+    }
+
+    decided_by = await _note_decision(
+        monkeypatch, f"Remember: {fragment}", thread_state, task=_TASK_TEXT
+    )
+
+    assert decided_by == "classifier_off"
+
+
+async def test_run_subagent_hands_the_thread_state_to_the_runner() -> None:
+    handed: dict[str, Any] = {}
+
+    class _CapturingRunner:
+        async def run(
+            self, agent_type: str, task: str, documents: Any = None, **kwargs: Any
+        ) -> str:
+            handed.update(kwargs)
+            return "verdict"
+
+    subagent_tool = make_run_subagent_tool(
+        cast(Any, None), cast(Any, _CapturingRunner()), []
+    )
+    state = {
+        "messages": [HumanMessage(content="judge it")],
+        "internal_data": [_SECTION],
+    }
+    runtime: ToolRuntime[AgentContext | None, dict[str, Any]] = ToolRuntime(
+        state=state,
+        context=AgentContext(project_id=str(uuid.uuid4()), user_id="user-1"),
+        config=cast(Any, {}),
+        stream_writer=lambda _item: None,
+        tool_call_id="outer-1",
+        store=None,
+    )
+
+    coroutine = cast(Any, cast(StructuredTool, subagent_tool).coroutine)
+    await coroutine(agent_type="judge", task="judge", runtime=runtime)
+
+    assert handed["thread_state"] is state

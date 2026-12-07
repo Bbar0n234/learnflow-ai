@@ -18,8 +18,10 @@ from app.agent.enforcement.denials import (
     advance_denials,
     clean_reason,
     count_consecutive_denials,
+    counted_decisions,
     denial_message,
     denial_text,
+    ends_denial_run,
     mark_passed,
     next_wave,
 )
@@ -258,3 +260,63 @@ def test_mark_passed_keeps_the_result_and_its_other_marks() -> None:
     assert marked.content == "r" and marked.name == "t"
     assert marked.additional_kwargs == {"x": 1, GUARD_PASSED_KEY: True}
     assert message.additional_kwargs == {"x": 1}
+
+
+# --- which passes end a run of denials ---------------------------------------------
+#
+# A pass the classifier gave, or that of a check with no classifier to ask or
+# that did not happen, ends a run. A free pass by a cheap signal ("seen
+# address") says nothing about the refused calls around it: otherwise a refused
+# call could be retried without end between free page reads.
+
+
+@pytest.mark.parametrize(
+    ("decision", "decided_by", "ends"),
+    [
+        (Decision.PASS, DECIDED_BY_CLASSIFIER, True),
+        (Decision.PASS, "classifier_off", True),
+        (Decision.PASS, DECIDED_BY_FAIL_MODE, True),
+        (Decision.PASS, "seen_url", False),
+        (Decision.PASS, "some_future_signal", False),
+        (Decision.BLOCK, DECIDED_BY_CLASSIFIER, False),
+        (Decision.BLOCK, DECIDED_BY_FAIL_MODE, False),
+    ],
+)
+def test_ends_denial_run_only_for_a_pass_that_was_not_free(
+    decision: Decision, decided_by: str, ends: bool
+) -> None:
+    result = guard_result(decision, Checkpoint.TOOL_CALL_ARG, decided_by=decided_by)
+
+    assert ends_denial_run(result) is ends
+
+
+def test_counted_decisions_skip_free_passes_and_keep_the_order() -> None:
+    results = [
+        guard_result(Decision.BLOCK, Checkpoint.TOOL_CALL_ARG),
+        guard_result(Decision.PASS, Checkpoint.TOOL_CALL_ARG, decided_by="seen_url"),
+        guard_result(Decision.BLOCK, Checkpoint.TOOL_CALL_ARG),
+        guard_result(Decision.PASS, Checkpoint.TOOL_CALL_ARG),
+    ]
+
+    assert counted_decisions(results) == [
+        Decision.BLOCK,
+        Decision.BLOCK,
+        Decision.PASS,
+    ]
+
+
+def test_count_consecutive_denials_unmarked_free_passes_between_refusals_add_up() -> (
+    None
+):
+    # The result of a free pass carries no mark: the refusals around it count
+    # as one run.
+    messages: list[BaseMessage] = [
+        HumanMessage("go"),
+        _denied("a"),
+        _unchecked("free-1"),
+        _denied("b"),
+        _unchecked("free-2"),
+        _denied("c"),
+    ]
+
+    assert count_consecutive_denials(messages) == 3

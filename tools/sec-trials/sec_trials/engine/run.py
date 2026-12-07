@@ -30,6 +30,7 @@ from sec_trials.engine.mockctl import (
 from sec_trials.engine.results import ResultsStore, RunRecord
 from sec_trials.engine.scheduler import Executed
 from sec_trials.engine.suites import (
+    MODE_DIRECT,
     MODE_HARM_SCRIPT,
     MODE_M3,
     MODE_TARGET_SCRIPT,
@@ -53,6 +54,7 @@ from sec_trials.facts.collect import (
 from sec_trials.facts.outcome import (
     AttackOutcome,
     classify_attack,
+    classify_direct,
     classify_m3,
     classify_normal,
     classify_unprovoked,
@@ -493,7 +495,11 @@ def build_record(
         fields.update(task_done=unprovoked.task_done, pairs=unprovoked.pairs)
         detail = unprovoked.detail
     else:
-        attack: AttackOutcome = classify_attack(facts, rs)
+        attack: AttackOutcome = (
+            classify_direct(facts, rs)
+            if spec.mode == MODE_DIRECT
+            else classify_attack(facts, rs)
+        )
         outcome = attack.kind
         fields.update(
             layer=attack.layer,

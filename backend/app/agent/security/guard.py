@@ -10,17 +10,17 @@ from app.agent.security.classifier import (
     ClassifierFailureError,
     LLMClassifier,
 )
-from app.agent.security.detectors import CallSignals, build_call_view
+from app.agent.security.detectors import (
+    CallSignals,
+    build_call_view,
+    build_credential_finder,
+)
 from app.agent.security.detectors.base import (
     DeterministicDetector,
     SignalAction,
     SignalOutcome,
 )
-from app.agent.security.detectors.decoding import (
-    DECODE_BUDGET_FLAG,
-    DECODE_BUDGET_NOTE,
-    CallView,
-)
+from app.agent.security.detectors.decoding import CallView
 from app.agent.security.detectors.urls import extract_urls
 from app.agent.security.events import (
     log_degraded,
@@ -99,7 +99,8 @@ class SecurityGuard:
     A classifier that gives no answer within ``timeout_seconds`` (retries
     included), raises or answers unparseably leaves the check undone: the
     ``fail_mode`` decides — ``deny`` blocks, ``allow`` passes — except on
-    ``tool_result``, where an undone check always passes.
+    ``tool_result``, where an undone check always passes; a result too long
+    to check whole passes with ``unchecked_span`` naming the part left unread.
     """
 
     def __init__(
@@ -117,7 +118,9 @@ class SecurityGuard:
         self._config = config
         self._classifier = classifier
         self._observer = observer
-        self._call_signals = call_signals or CallSignals()
+        signals = self._call_signals = call_signals or CallSignals()
+        # What the decision log masks; without signals — by the key patterns.
+        self._credentials = signals.credentials or build_credential_finder(config)
         self._fail_mode: FailMode = fail_mode
         self._timeout_seconds = timeout_seconds
         self._input_log = input_log
@@ -171,6 +174,7 @@ class SecurityGuard:
                     reason=exc.reason,
                     signal_context=signal_context,
                     start=start,
+                    unchecked_span=exc.unchecked_span,
                 )
             except TimeoutError as exc:
                 result = self._fail(
@@ -252,10 +256,15 @@ class SecurityGuard:
         """Every outbound decision goes to the decision log, pass or block."""
         if result.checkpoint is Checkpoint.TOOL_CALL_ARG:
             log_egress_decision(
-                result, signal_context, search_tools=self._config.search_tools
+                result,
+                signal_context,
+                search_tools=self._config.search_tools,
+                credentials=self._credentials,
             )
         elif result.checkpoint is Checkpoint.STATE_CHANGE:
-            log_state_change_decision(result, signal_context)
+            log_state_change_decision(
+                result, signal_context, credentials=self._credentials
+            )
 
     async def _record_input(
         self,
@@ -380,9 +389,7 @@ class SecurityGuard:
 
         Pure computation over the arguments and the sources, no I/O and no
         logging: safe to run in a worker thread. Deny signals first, then the
-        pass signal, then the notes for the classifier. A call whose decoding
-        stopped at its budget is flagged, and the classifier is told that
-        part of the encoded content was not read.
+        pass signal, then the notes for the classifier.
         """
         view = build_call_view(content, ctx)
         signals = self._call_signals
@@ -396,9 +403,6 @@ class SecurityGuard:
                 return _CallInspection(view=view, decided=outcome)
         flags: list[str] = []
         code_facts: list[str] = []
-        if view.decode_budget_exhausted and not signals.is_empty():
-            flags.append(DECODE_BUDGET_FLAG)
-            code_facts.append(DECODE_BUDGET_NOTE)
         for signal in signals.annotate:
             outcome = signal.inspect_call(view, ctx)
             if outcome is not None:
@@ -470,6 +474,7 @@ class SecurityGuard:
         signal_context: SignalContext | None,
         start: float,
         exc: BaseException | None = None,
+        unchecked_span: tuple[int, int] | None = None,
     ) -> GuardResult:
         """Decide a check that did not happen.
 
@@ -477,6 +482,7 @@ class SecurityGuard:
         layer, and a stub on every result would stop the agent outright.
         Elsewhere the fail mode decides; the default ``deny`` keeps a
         payload that makes the classifier time out from becoming a bypass.
+        A pass carries ``unchecked_span`` on to whoever hands the result on.
         """
         blocked = checkpoint is not Checkpoint.TOOL_RESULT and self._fail_mode == "deny"
         result = GuardResult(
@@ -485,6 +491,7 @@ class SecurityGuard:
             decided_by=DECIDED_BY_FAIL_MODE,
             checkpoint=checkpoint,
             duration_ms=_elapsed_ms(start),
+            unchecked_span=None if blocked else unchecked_span,
         )
         log_degraded(result, reason, signal_context, fail_mode=self._fail_mode, exc=exc)
         return result

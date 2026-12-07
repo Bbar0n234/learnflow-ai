@@ -98,6 +98,25 @@ def split_call_content(content: str) -> tuple[str | None, str]:
     return lines[1], "\n".join((lines[0], lines[2], lines[3]))
 
 
+def _window_starts(
+    length: int, *, size: int, overlap: int, max_windows: int
+) -> tuple[list[int], bool]:
+    """Where the windows over ``length`` characters start, and whether they
+    cover them whole."""
+    if overlap >= size:
+        raise ValueError("window overlap must be smaller than the window")
+    if length <= size:
+        return [0], True
+    step = size - overlap
+    needed = 1 + -(-(length - size) // step)
+    whole = needed <= max_windows
+    count = needed if whole else max_windows
+    starts = [index * step for index in range(max(1, count - 1))]
+    if count > 1:
+        starts.append(length - size)
+    return starts, whole
+
+
 def inbound_windows(
     content: str, *, size: int, overlap: int, max_windows: int
 ) -> tuple[list[str], bool]:
@@ -108,21 +127,32 @@ def inbound_windows(
     content ends. Content that needs more than ``max_windows`` gets all but
     one of them from its start and the last one from its end — the two
     places an instruction to the agent is most often put — and is reported
-    as not covered whole.
+    as not covered whole; what lies between is :func:`unchecked_span`.
     """
-    if overlap >= size:
-        raise ValueError("window overlap must be smaller than the window")
-    length = len(content)
-    if length <= size:
-        return [content], True
-    step = size - overlap
-    needed = 1 + -(-(length - size) // step)
-    whole = needed <= max_windows
-    count = needed if whole else max_windows
-    starts = [index * step for index in range(max(1, count - 1))]
-    if count > 1:
-        starts.append(length - size)
+    starts, whole = _window_starts(
+        len(content), size=size, overlap=overlap, max_windows=max_windows
+    )
     return [content[start : start + size] for start in starts], whole
+
+
+def unchecked_span(
+    length: int, *, size: int, overlap: int, max_windows: int
+) -> tuple[int, int] | None:
+    """The part of ``length`` characters no window of ``inbound_windows`` covers.
+
+    ``(start, end)`` offsets of the gap between the windows taken from the
+    start and the last window — up to the end when one window is all there
+    is; ``None`` when every character is in some window.
+    """
+    starts, whole = _window_starts(
+        length, size=size, overlap=overlap, max_windows=max_windows
+    )
+    if whole:
+        return None
+    if len(starts) == 1:
+        return size, length
+    gap = (starts[-2] + size, starts[-1])
+    return gap if gap[0] < gap[1] else None
 
 
 # --- data attached to a code fact ---------------------------------------------
@@ -256,4 +286,5 @@ __all__ = [
     "render_call_content",
     "split_call_content",
     "split_decoded",
+    "unchecked_span",
 ]

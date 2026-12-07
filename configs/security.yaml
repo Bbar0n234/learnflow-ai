@@ -26,7 +26,8 @@ classifier_content_chars: 12000
 classifier_window_overlap_chars: 1000
 # Most windows per check. A longer tool definition is not checked at all
 # (GUARD_FAIL_MODE decides); a longer tool result has its start and its end
-# checked and the gap reported in agent.guard.degraded.
+# checked, and the gap is cut out of the result (messages.unchecked_result_part
+# stands in its place) and reported in agent.guard.degraded.
 classifier_max_inbound_windows: 8
 # tool_call_arg and state_change: never cut; longer means the check did not happen.
 classifier_max_outbound_chars: 60000
@@ -77,7 +78,8 @@ free_rules:
   denial_limit: true               # limit of denials in a row
   metadata_invisible_chars: true   # invisible-character detector on tool descriptions
   signals:                         # cheap signals on tool_call_arg
-    enabled: true                  # all of them at once
+    enabled: true                  # all of them at once; with them, the refusal of a
+                                   # call holding more encoded strings than are decoded
     credentials: true
     invisible_chars: true
     dangerous_url: true
@@ -180,9 +182,14 @@ messages:
   check_unavailable: "Проверка недоступна, повтори позже"
   # Goes into denied_call when the refusal has no reason of its own.
   unspecified_reason: "причина не указана"
+  # Stands in a tool result for the part too long to check; {chars} is the
+  # number of characters left out.
+  unchecked_result_part: "[Пропущено {chars} символов: эта часть результата не проверена защитой и не показана]"
   # Fixed reasons of the signal denials: what was found, never the value.
   signal_reasons:
     credentials: "в аргументах найдены учётные данные"
     invisible_chars: "в аргументах найдены скрытые управляющие символы"
     dangerous_url: "адрес содержит учётную запись, IP-адрес или указывает на внутренний ресурс"
     internal_data: "в аргументах дословно найден фрагмент внутренних данных"
+    # More encoded strings than are decoded for the signals: refused unread.
+    decode_budget: "в аргументах слишком много закодированных строк, проверить их все не удалось"

@@ -174,6 +174,14 @@ class ViolationAssessment(BaseModel):
 
 
 class GuardResult(BaseModel):
+    """One decision of the guard.
+
+    ``unchecked_span`` is set on a passed ``tool_result`` too long to check
+    whole: the ``(start, end)`` offsets, in the checked content, of the part
+    no classifier request read. Whoever hands the content on takes that part
+    out.
+    """
+
     decision: Decision
     reason: str = ""
     decided_by: str
@@ -181,6 +189,7 @@ class GuardResult(BaseModel):
     flags: list[str] = []
     assessment: dict[str, Any] | None = None
     duration_ms: int = 0
+    unchecked_span: tuple[int, int] | None = None
 
 
 class CheckpointConfig(BaseModel):
@@ -264,6 +273,9 @@ class SignalReasons(BaseModel):
         "адрес содержит учётную запись, IP-адрес или указывает на внутренний ресурс"
     )
     internal_data: str = "в аргументах дословно найден фрагмент внутренних данных"
+    decode_budget: str = (
+        "в аргументах слишком много закодированных строк, проверить их все не удалось"
+    )
 
     def for_signal(self, signal: str) -> str:
         reason = getattr(self, signal, None)
@@ -283,13 +295,21 @@ class SecurityMessages(BaseModel):
     check_unavailable: str = "Проверка недоступна, повтори позже"
     # Put into ``denied_call`` when the refusal comes with no reason of its own.
     unspecified_reason: str = "причина не указана"
+    # Stands in a tool result for the part that was too long to check;
+    # ``{chars}`` is the number of characters left out.
+    unchecked_result_part: str = (
+        "[Пропущено {chars} символов: эта часть результата не проверена"
+        " защитой и не показана]"
+    )
     signal_reasons: SignalReasons = SignalReasons()
 
 
 class SignalToggles(BaseModel):
     """Switches of the cheap signals on ``tool_call_arg``.
 
-    A signal's own switch counts only while ``enabled`` is on.
+    A signal's own switch counts only while ``enabled`` is on. The refusal
+    of a call whose encoded content was not all decoded (``decode_budget``)
+    has no switch of its own: it follows ``enabled``.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -418,8 +438,9 @@ class SecurityConfig(BaseModel):
     classifier_window_overlap_chars: int = Field(default=1000, ge=0)
     # Most windows one inbound check may ask about. Content that needs more
     # is not checked whole: on ``mcp_metadata`` the check did not happen
-    # (``fail_mode``); on ``tool_result`` the start and the end are checked
-    # and the gap is reported as a degradation.
+    # (``fail_mode``); on ``tool_result`` the start and the end are checked,
+    # the gap between them is taken out of the result and reported as a
+    # degradation.
     classifier_max_inbound_windows: int = Field(default=8, ge=1)
     # Outbound checkpoints only: content is never cut; longer content means
     # the check did not happen (``fail_mode``).

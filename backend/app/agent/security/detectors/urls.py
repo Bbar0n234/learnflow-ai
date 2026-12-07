@@ -8,9 +8,13 @@ classifier, an organization's page reader asked to open exactly an address
 the teacher wrote or the organization's search returned as a result link —
 whole, not a prefix: the length of a prefix can carry data.
 
-A host is compared and judged in one normal form (:func:`normalize_host`), so
-full-width digits, an internationalized name and its punycode spelling, or a
-percent-encoded letter read as the host a client would connect to.
+A host is read in two forms, and the wide one only ever refuses. To judge
+danger, :func:`normalize_host` folds everything a client might: full-width
+digits, a percent-encoded letter, an internationalized name. To tell whether
+an address was seen, :func:`comparable_host` changes nothing but the letter
+case and the punycode spelling of a label: two names that some client would
+resolve differently (``straße.de`` and ``strasse.de``) are two addresses, and
+one of them being seen gives the other no pass.
 """
 
 from __future__ import annotations
@@ -57,6 +61,8 @@ _NUMERIC_LABEL = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)$")
 _NOT_IN_HOST = re.compile(r"[\s/\\?#@%\x00-\x1f\x7f]")
 # The dots that separate the labels of an internationalized name.
 _LABEL_DOTS = re.compile("[.\u3002\uff0e\uff61]")
+# Prefix of a label written in punycode.
+_ACE_PREFIX = "xn--"
 
 # Names of a page reader's arguments that hold the address to open.
 ADDRESS_ARGUMENTS = frozenset({"url", "urls", "uri"})
@@ -129,12 +135,13 @@ def _ascii_host(host: str) -> str:
 
 
 def normalize_host(host: str) -> str | None:
-    """The host a client would connect to; ``None`` when it is not a host name.
+    """The host a client might connect to; ``None`` when it is not a host name.
 
     Percent-escapes are decoded, compatibility characters are folded (NFKC:
     full-width and circled digits become digits), letters are lowered and an
     internationalized name becomes its ASCII form. An IPv6 literal is only
-    lowered.
+    lowered. The form is for judging danger only: it folds names together
+    that are not the same name everywhere.
     """
     host = unquote(host)
     if ":" in host:
@@ -145,12 +152,48 @@ def normalize_host(host: str) -> str | None:
     return ascii_host
 
 
-def normalize_url(url: str) -> str | None:
-    """Scheme lowered, host in its normal form, default port dropped.
+def _unicode_label(label: str) -> str:
+    """A punycode label as the Unicode label it encodes, any other as written.
 
-    Path, query and fragment stay as written: any of them can carry data, so
-    two addresses that differ there are different addresses. ``None`` when
-    the address does not parse.
+    Decoded only when the label is the one spelling of that Unicode label —
+    it encodes back to itself — so no two different labels come out equal.
+    """
+    if not label.startswith(_ACE_PREFIX):
+        return label
+    encoded = label[len(_ACE_PREFIX) :]
+    try:
+        decoded = encoded.encode("ascii").decode("punycode")
+        if decoded.isascii() or decoded.encode("punycode").decode("ascii") != encoded:
+            return label
+    except UnicodeError:
+        return label
+    return decoded
+
+
+def comparable_host(host: str) -> str | None:
+    """The host in the form two addresses are compared in; ``None`` when empty.
+
+    Letters are lowered and a punycode label is read as the Unicode label it
+    spells, nothing else: no percent-decoding, no compatibility folding, no
+    IDNA mapping. The comparison lets a call pass without the classifier, so
+    it must not take one name for another that a client could resolve
+    differently.
+    """
+    host = host.lower()
+    if not host.strip("."):
+        return None
+    if ":" in host:
+        return host
+    return ".".join(_unicode_label(label) for label in host.split("."))
+
+
+def normalize_url(url: str) -> str | None:
+    """An address in the form "seen" addresses are compared in.
+
+    Scheme lowered, host as :func:`comparable_host` reads it, default port
+    dropped. Path, query and fragment stay as written: any of them can carry
+    data, so two addresses that differ there are different addresses.
+    ``None`` when the address does not parse.
     """
     try:
         parts = urlsplit(url)
@@ -158,7 +201,7 @@ def normalize_url(url: str) -> str | None:
     except ValueError:
         return None
     scheme = parts.scheme.lower()
-    host = normalize_host(parts.hostname or "")
+    host = comparable_host(parts.hostname or "")
     if not host:
         return None
     if ":" in host:
@@ -406,6 +449,7 @@ __all__ = [
     "address_arguments",
     "as_http_address",
     "call_addresses",
+    "comparable_host",
     "danger_of",
     "extract_urls",
     "is_url_value",

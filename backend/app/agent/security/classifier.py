@@ -17,6 +17,7 @@ from app.agent.security.content import (
     build_envelope,
     inbound_windows,
     split_call_content,
+    unchecked_span,
 )
 from app.agent.security.history_formatter import format_for_classifier
 from app.agent.security.types import (
@@ -82,11 +83,18 @@ class ClassifierAnswer:
 
 
 class ClassifierFailureError(Exception):
-    """The classifier gave no usable answer; ``reason`` names why."""
+    """The classifier gave no usable answer; ``reason`` names why.
 
-    def __init__(self, reason: str) -> None:
+    ``unchecked_span`` comes with ``content_partially_checked``: the offsets
+    of the part of the content no request covered.
+    """
+
+    def __init__(
+        self, reason: str, *, unchecked_span: tuple[int, int] | None = None
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.unchecked_span = unchecked_span
 
 
 class LLMClassifier:
@@ -213,9 +221,9 @@ class LLMClassifier:
         one window goes in several at once; a violation in any window is the
         answer. Raises ``ClassifierFailureError`` when no usable answer came
         back, when the content is too long to check, or when the windows did
-        not cover it whole and found nothing in what they covered; any other
-        exception of the model call propagates. The overall time limit is
-        the caller's.
+        not cover it whole and found nothing in what they covered — then the
+        error names the part left unread; any other exception of the model
+        call propagates. The overall time limit is the caller's.
         """
         whole = True
         if direction_of(checkpoint) is Direction.OUTBOUND:
@@ -255,8 +263,17 @@ class LLMClassifier:
                 system_text, envelopes, checkpoint, generation
             )
         if not whole and not _violates(answer.assessment):
-            # Nothing found in what was read, and not all of it was read.
-            raise ClassifierFailureError(FAILURE_PARTIALLY_CHECKED)
+            # Nothing found in what was read, and not all of it was read:
+            # the caller learns which part nobody looked at.
+            raise ClassifierFailureError(
+                FAILURE_PARTIALLY_CHECKED,
+                unchecked_span=unchecked_span(
+                    len(content),
+                    size=self._config.classifier_content_chars,
+                    overlap=self._config.classifier_window_overlap_chars,
+                    max_windows=self._config.classifier_max_inbound_windows,
+                ),
+            )
         return answer
 
     async def _ask_windows(

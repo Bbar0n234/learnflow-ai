@@ -16,11 +16,12 @@ not executed and answers the agent with an error result carrying the reason,
 while its neighbours run and the turn goes on. After a call runs, its result
 is cleaned of invisible characters and, unless it comes from an internal
 organization server, checked at ``tool_result``: an injection swaps the
-content for a stub and the cycle continues. Both graphs reuse the same
-building block, :func:`execute_tools_guarded`, once per tool call — see its
-docstring for why that node and not the next one, and why per call and not
-per batch. What is checked and how is decided in ``app.agent.enforcement``;
-this module runs the tools around those decisions.
+content for a stub, the part of an overlong result the check did not read is
+cut out, and the cycle continues. Both graphs reuse the same building block,
+:func:`execute_tools_guarded`, once per tool call — see its docstring for why
+that node and not the next one, and why per call and not per batch. What is
+checked and how is decided in ``app.agent.enforcement``; this module runs
+the tools around those decisions.
 
 Layering: this is an *enforcement adapter* over the security engine
 (``app.agent.security`` — detectors, classifier, ``SecurityGuard``), not part
@@ -62,6 +63,7 @@ from app.agent.enforcement.tool_content import (
     GUARD_REDACTED_KEY,
     map_text_blocks,
     message_text,
+    without_unchecked_part,
 )
 from app.agent.security.detectors.unicode import (
     invisible_codepoints,
@@ -163,7 +165,8 @@ async def guard_tool_result(
     The cleanup runs first, so the check judges the text the model will see.
     Results of an internal organization server are cleaned but not checked.
     The teacher's history is not part of this check: the question here is
-    whether the text addresses the agent, not what was asked.
+    whether the text addresses the agent, not what was asked. A result too
+    long to check whole comes back without the part the check did not read.
     """
     policy = security.policy
     if policy.invisible_chars_cleanup:
@@ -190,7 +193,8 @@ async def guard_tool_result(
         signal_context=signal_context,
     )
     if result.decision != Decision.BLOCK:
-        return message
+        note = security.messages.unchecked_result_part
+        return without_unchecked_part(message, result.unchecked_span, note)
 
     logger.warning(
         "tool_result injection blocked",

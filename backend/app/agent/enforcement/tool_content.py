@@ -3,7 +3,10 @@
 MCP tools return a list of blocks (``[{"type": "text", "text": ...}, ...]``),
 built-in tools a string. Checks, signals and logs read the text through
 ``content_text``; cleanup and tagging rewrite the text blocks through
-``map_text_blocks`` / ``frame_text_blocks`` and keep the list a list.
+``map_text_blocks`` / ``frame_text_blocks`` and keep the list a list;
+``replace_text_span`` takes a part of that text out by its offsets, and
+``without_unchecked_part`` does so for the part of a result its check did
+not read.
 """
 
 from __future__ import annotations
@@ -11,9 +14,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from langchain_core.messages import BaseMessage
+import structlog
+from langchain_core.messages import BaseMessage, ToolMessage
+
+logger = structlog.get_logger()
 
 ToolContent = str | list[Any]
+
+# Slot of the note that stands for a cut part: the number of characters cut.
+_CHARS_SLOT = "{chars}"
 
 # Mark in ``additional_kwargs`` of the stub that replaced a tool result the
 # ``tool_result`` check refused. The stub is the system's text, not the
@@ -93,6 +102,65 @@ def frame_text_blocks(content: ToolContent, prefix: str, suffix: str) -> ToolCon
     return framed
 
 
+def replace_text_span(
+    content: ToolContent, start: int, end: int, replacement: str
+) -> ToolContent:
+    """Put ``replacement`` in place of characters ``start:end`` of the text.
+
+    The offsets count over ``content_text(content)`` — the text blocks
+    joined by a line break — so a span found in the checked text is cut out
+    of the very blocks it came from. The replacement goes where the span
+    starts; a text block the span covers whole is dropped, non-text blocks
+    stay. Returns a new value of the same shape.
+    """
+    if isinstance(content, str):
+        return f"{content[:start]}{replacement}{content[end:]}"
+    kept: list[Any] = []
+    offset = 0
+    replaced = False
+    for block in content:
+        if not _is_text_block(block):
+            kept.append(block)
+            continue
+        text = _block_text(block)
+        cut_from = max(start - offset, 0)
+        cut_to = min(end - offset, len(text))
+        # The next block starts past this one and the line break joining them.
+        offset += len(text) + 1
+        if cut_from >= cut_to:
+            kept.append(block)
+            continue
+        rest = text[:cut_from] + ("" if replaced else replacement) + text[cut_to:]
+        replaced = True
+        if rest:
+            kept.append(_with_text(block, rest))
+    return kept
+
+
+def without_unchecked_part(
+    message: ToolMessage, span: tuple[int, int] | None, note: str
+) -> ToolMessage:
+    """A tool result without the part its check did not read.
+
+    ``span`` holds offsets in the checked text — ``message_text(message)``;
+    ``None`` means all of it was read and the message comes back as it is.
+    ``note`` stands in place of the cut part, its ``{chars}`` slot filled
+    with the number of characters cut: the agent reads only what was
+    checked, and knows the result is not whole. The author of a page picks
+    its length, so the part past what a check covers is never shown.
+    """
+    if span is None:
+        return message
+    start, end = span
+    logger.warning(
+        "tool_result unchecked part cut", tool=message.name, cut_chars=end - start
+    )
+    filled = note.replace(_CHARS_SLOT, str(end - start))
+    return message.model_copy(
+        update={"content": replace_text_span(message.content, start, end, filled)}
+    )
+
+
 __all__ = [
     "GUARD_REDACTED_KEY",
     "ToolContent",
@@ -100,5 +168,7 @@ __all__ = [
     "frame_text_blocks",
     "map_text_blocks",
     "message_text",
+    "replace_text_span",
     "text_blocks",
+    "without_unchecked_part",
 ]

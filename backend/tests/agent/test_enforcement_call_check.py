@@ -371,14 +371,6 @@ async def test_check_in_waves_cancelled_node_decides_nothing_afterwards() -> Non
     assert await _cancel_waves(guard) == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "check_in_waves closes the wave only after gather has re-raised the"
-        " cancellation: a check that answers despite being cancelled still"
-        " reaches on_decided"
-    ),
-)
 async def test_check_in_waves_cancelled_node_ignores_a_check_finishing_late() -> None:
     guard = _WaveGuard(3, fail=False, swallow=True)
 

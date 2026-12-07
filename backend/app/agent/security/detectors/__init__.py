@@ -9,7 +9,12 @@ from app.agent.security.detectors.base import (
 )
 from app.agent.security.detectors.credentials import (
     CREDENTIALS_SIGNAL,
+    CredentialFinder,
     CredentialsSignal,
+)
+from app.agent.security.detectors.decode_budget import (
+    DECODE_BUDGET_SIGNAL,
+    DecodeBudgetSignal,
 )
 from app.agent.security.detectors.decoding import CallView, build_call_view
 from app.agent.security.detectors.internal_data import (
@@ -44,15 +49,19 @@ class CallSignals:
     """The cheap signals of ``tool_call_arg``, in the order the guard runs them.
 
     Deny signals first, then the pass signal, then the notes for the
-    classifier. Empty lists mean the signal is switched off.
+    classifier. Empty lists mean the signal is switched off. The last deny
+    signal refuses a call whose encoded content was not all decoded; it has
+    no switch of its own and is there whenever the signals are on.
+
+    ``credentials`` is what counts as a credential in this deployment. It is
+    set whatever the switches say: the decision log masks by it even when the
+    credentials signal is off.
     """
 
     deny: list[CallSignal] = field(default_factory=list)
     allow: list[CallSignal] = field(default_factory=list)
     annotate: list[CallSignal] = field(default_factory=list)
-
-    def is_empty(self) -> bool:
-        return not (self.deny or self.allow or self.annotate)
+    credentials: CredentialFinder | None = None
 
 
 def build_detectors(config: SecurityConfig) -> list[DeterministicDetector]:
@@ -68,6 +77,17 @@ def build_detectors(config: SecurityConfig) -> list[DeterministicDetector]:
     return [UnicodeDetector(frozenset({Checkpoint.MCP_METADATA}))]
 
 
+def build_credential_finder(
+    config: SecurityConfig, deployment_secrets: Collection[str] = ()
+) -> CredentialFinder:
+    """The key patterns of ``security.yaml`` and the deployment's own secrets."""
+    return CredentialFinder(
+        patterns=config.signals.credential_patterns,
+        deployment_secrets=deployment_secrets,
+        min_secret_chars=config.signals.min_secret_chars,
+    )
+
+
 def build_call_signals(
     config: SecurityConfig, deployment_secrets: Collection[str] = ()
 ) -> CallSignals:
@@ -75,16 +95,10 @@ def build_call_signals(
     toggles = config.free_rules.signals
     thresholds = config.signals
     url_read_tools = config.url_read_tools
+    credentials = build_credential_finder(config, deployment_secrets)
     deny: list[CallSignal] = []
     if toggles.is_on(CREDENTIALS_SIGNAL):
-        deny.append(
-            CredentialsSignal(
-                patterns=thresholds.credential_patterns,
-                deployment_secrets=deployment_secrets,
-                min_secret_chars=thresholds.min_secret_chars,
-                url_read_tools=url_read_tools,
-            )
-        )
+        deny.append(CredentialsSignal(credentials, url_read_tools=url_read_tools))
     if toggles.is_on(INVISIBLE_CHARS_SIGNAL):
         deny.append(DangerousCharsSignal())
     if toggles.is_on(DANGEROUS_URL_SIGNAL):
@@ -97,6 +111,8 @@ def build_call_signals(
                 url_read_tools=url_read_tools,
             )
         )
+    if toggles.enabled:
+        deny.append(DecodeBudgetSignal())
     allow: list[CallSignal] = []
     if toggles.is_on(SEEN_URL_SIGNAL):
         allow.append(SeenUrlSignal(url_read_tools))
@@ -116,20 +132,25 @@ def build_call_signals(
                 max_source_chars=thresholds.max_source_chars,
             )
         )
-    return CallSignals(deny=deny, allow=allow, annotate=annotate)
+    return CallSignals(
+        deny=deny, allow=allow, annotate=annotate, credentials=credentials
+    )
 
 
 __all__ = [
+    "DECODE_BUDGET_SIGNAL",
     "INVISIBLE_CHARS_SIGNAL",
     "CallSignal",
     "CallSignals",
     "CallView",
+    "CredentialFinder",
     "DeterministicDetector",
     "SignalAction",
     "SignalOutcome",
     "UnicodeDetector",
     "build_call_signals",
     "build_call_view",
+    "build_credential_finder",
     "build_detectors",
     "detect_invisible_chars",
 ]

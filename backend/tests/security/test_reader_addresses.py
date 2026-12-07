@@ -3,11 +3,12 @@
 A page reader (``url_read_tools``) opens its address argument whatever it
 looks like: without a scheme it is still an address, so it is judged as the
 http address it would become, and a scheme other than http(s) is refused
-outright. A host is compared and judged after percent-decoding, NFKC folding,
-lower-casing and IDNA, so a full-width digit or a punycode spelling neither
-hides a local host nor breaks the "seen address" match. Driven through
-``SecurityGuard.check`` with the classifier off: ``decided_by`` names the
-signal that decided, ``classifier_off`` means nothing did.
+outright. A host is judged after percent-decoding, NFKC folding, lower-casing
+and IDNA, so a full-width digit does not hide a local host; the "seen
+address" match folds only the letter case and the punycode spelling of a
+name. Driven through ``SecurityGuard.check`` with the classifier off:
+``decided_by`` names the signal that decided, ``classifier_off`` means
+nothing did.
 """
 
 from __future__ import annotations
@@ -202,7 +203,7 @@ async def test_values_that_are_not_reader_addresses_are_not_read_as_addresses(
     assert await _decide(tool, args) == _PASSED
 
 
-# --- one normal form for the host ---------------------------------------------------------
+# --- the host in the "seen address" match ------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -210,10 +211,8 @@ async def test_values_that_are_not_reader_addresses_are_not_read_as_addresses(
     [
         ("https://пример.рф/page", "https://xn--e1afmkfd.xn--p1ai/page"),
         ("https://xn--e1afmkfd.xn--p1ai/page", "https://пример.рф/page"),
-        ("https://example.com/page", "https://ex%61mple.com/page"),
-        ("https://example.com/page", "https://ＥＸＡＭＰＬＥ.com/page"),
     ],
-    ids=["idn-then-punycode", "punycode-then-idn", "percent-letter", "full-width"],
+    ids=["idn-then-punycode", "punycode-then-idn"],
 )
 async def test_seen_url_matches_the_same_host_in_another_spelling(
     seen: str, read: str

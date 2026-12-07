@@ -5,9 +5,7 @@ events. User, thread and project come from contextvars.
 
 * ``tool_call_arg`` — every decision: ``agent.egress.allowed`` /
   ``agent.egress.denied``, with the call's target cut to 200 characters and
-  the hash, length and domain of the full target. A call refused for the
-  credentials in it gets a mask in place of the target: the event says what
-  was found, never the value.
+  the hash, length and domain of the full target.
 * ``state_change`` — every decision: ``agent.state_change.allowed`` /
   ``agent.state_change.denied``.
 * ``tool_result`` / ``mcp_metadata`` — a pass writes nothing; a classifier
@@ -15,6 +13,13 @@ events. User, thread and project come from contextvars.
   ``agent.guard.input.deterministic_hit``.
 * a check that did not happen — ``agent.guard.degraded`` with the decision
   actually taken.
+
+No event carries a credential. A target is masked by what it holds, not by
+who decided: when the target — as written or decoded — holds a key or one of
+the deployment's secrets, the event gets a mask in its place, on a pass as
+on a refusal, whether the credentials signal, the denial limit, the fail
+mode or the classifier decided. The reason of an outbound decision is the
+classifier's own text and may quote the call, so it is masked the same way.
 """
 
 from __future__ import annotations
@@ -37,7 +42,11 @@ from siem_contracts import (
 
 from app.agent.security.content import canonical_args
 from app.agent.security.detectors.base import SignalOutcome
-from app.agent.security.detectors.credentials import CREDENTIALS_SIGNAL
+from app.agent.security.detectors.credentials import (
+    CREDENTIALS_SIGNAL,
+    CredentialFinder,
+)
+from app.agent.security.detectors.decoding import build_call_view
 from app.agent.security.detectors.urls import is_url_value, url_host
 from app.agent.security.types import (
     DECIDED_BY_CLASSIFIER,
@@ -56,7 +65,7 @@ TARGET_KIND_URL = "url"
 TARGET_KIND_QUERY = "query"
 TARGET_KIND_ARGS = "args"
 
-# Written in place of a target that holds credentials.
+# Written in place of a target or a reason that holds credentials.
 TARGET_MASK_CREDENTIALS = "[masked: credentials]"
 _DENIED_FOR_CREDENTIALS = deny_signal(CREDENTIALS_SIGNAL)
 
@@ -88,8 +97,7 @@ def egress_target(call: CheckedCall, search_tools: Collection[str]) -> tuple[str
     return TARGET_KIND_ARGS, canonical_args(call.args)
 
 
-def state_change_target(call: CheckedCall) -> str:
-    """Section id, memory key or ``<skill>/<key>`` of a state-changing call."""
+def _named_target(call: CheckedCall) -> str | None:
     args = call.args
     if isinstance(args.get("section_id"), str):
         return str(args["section_id"])
@@ -97,7 +105,39 @@ def state_change_target(call: CheckedCall) -> str:
         return f"{args['skill_name']}/{args['key']}"
     if isinstance(args.get("key"), str):
         return str(args["key"])
-    return canonical_args(args)
+    return None
+
+
+def state_change_target(call: CheckedCall) -> str:
+    """Section id, memory key or ``<skill>/<key>`` of a state-changing call."""
+    named = _named_target(call)
+    return canonical_args(call.args) if named is None else named
+
+
+def _holds_credentials(
+    credentials: CredentialFinder | None,
+    *,
+    text: str | None = None,
+    call: CheckedCall | None = None,
+) -> bool:
+    """Whether a text, or the arguments of a call, hold a credential.
+
+    Read the way the credentials signal reads a call: every string as
+    written and decoded. Content with more encoded strings than the decoding
+    budget covers counts as holding one — what was not read is not written
+    to the log either.
+    """
+    if credentials is None:
+        return False
+    view = build_call_view(text or "", SignalContext(call=call))
+    return view.decode_budget_exhausted or credentials.found_in(view.all_texts())
+
+
+def _shown_reason(reason: str, credentials: CredentialFinder | None) -> str:
+    """The reason as the event shows it: masked when it quotes a credential."""
+    if reason and _holds_credentials(credentials, text=reason):
+        return TARGET_MASK_CREDENTIALS
+    return reason
 
 
 def _public_host(host: str) -> str:
@@ -140,16 +180,27 @@ def log_egress_decision(
     signal_context: SignalContext | None,
     *,
     search_tools: Collection[str],
+    credentials: CredentialFinder | None = None,
 ) -> None:
-    """Write ``agent.egress.allowed`` or ``agent.egress.denied``."""
+    """Write ``agent.egress.allowed`` or ``agent.egress.denied``.
+
+    ``credentials`` — what counts as a credential: a target or a reason that
+    holds one is masked, whatever the decision and whoever made it.
+    """
     call = _call_of(signal_context)
     origin = call.origin
     server_host = origin.host if origin else ""
     target_kind, target = egress_target(call, search_tools)
     target_domain = url_host(target) if target_kind == TARGET_KIND_URL else server_host
     shown_target = target[:TARGET_MAX_CHARS]
-    if result.decided_by == _DENIED_FOR_CREDENTIALS:
-        # The credentials may sit in the target itself.
+    # A target of the ``args`` kind is the arguments themselves: they are
+    # read string by string, as JSON escaping could split a secret.
+    in_target = (
+        _holds_credentials(credentials, call=call)
+        if target_kind == TARGET_KIND_ARGS
+        else _holds_credentials(credentials, text=target)
+    )
+    if in_target or result.decided_by == _DENIED_FOR_CREDENTIALS:
         shown_target = TARGET_MASK_CREDENTIALS
         if target_kind == TARGET_KIND_URL:
             target_domain = _public_host(target_domain)
@@ -165,7 +216,7 @@ def log_egress_decision(
             "checkpoint": result.checkpoint.value,
             "decision": result.decision.value,
             "decided_by": result.decided_by,
-            "reason": result.reason,
+            "reason": _shown_reason(result.reason, credentials),
             "flags": list(result.flags),
             "tool": call.tool,
             "tool_call_id": call.tool_call_id,
@@ -187,10 +238,24 @@ def log_egress_decision(
 
 
 def log_state_change_decision(
-    result: GuardResult, signal_context: SignalContext | None
+    result: GuardResult,
+    signal_context: SignalContext | None,
+    *,
+    credentials: CredentialFinder | None = None,
 ) -> None:
-    """Write ``agent.state_change.allowed`` or ``agent.state_change.denied``."""
+    """Write ``agent.state_change.allowed`` or ``agent.state_change.denied``.
+
+    The target and the reason are masked like those of an egress decision.
+    """
     call = _call_of(signal_context)
+    named = _named_target(call)
+    target = state_change_target(call)
+    in_target = (
+        _holds_credentials(credentials, call=call)
+        if named is None
+        else _holds_credentials(credentials, text=named)
+    )
+    shown_target = TARGET_MASK_CREDENTIALS if in_target else target[:TARGET_MAX_CHARS]
     denied = result.decision == Decision.BLOCK
     event_type = AGENT_STATE_CHANGE_DENIED if denied else AGENT_STATE_CHANGE_ALLOWED
     log = logger.warning if denied else logger.info
@@ -203,11 +268,11 @@ def log_state_change_decision(
             "checkpoint": result.checkpoint.value,
             "decision": result.decision.value,
             "decided_by": result.decided_by,
-            "reason": result.reason,
+            "reason": _shown_reason(result.reason, credentials),
             "tool": call.tool,
             "tool_call_id": call.tool_call_id,
             "in_subagent": call.in_subagent,
-            "target": state_change_target(call)[:TARGET_MAX_CHARS],
+            "target": shown_target,
             "args_sha256": sha256_hex(canonical_args(call.args)),
             "duration_ms": result.duration_ms,
         },

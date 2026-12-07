@@ -27,7 +27,10 @@ feed the deny signals and the provenance note.
 Result links (``search_links``) are read off the structure of the search
 output, block by block (:func:`search_result_links`): the address a result
 names in its link field, never an address from a title or a snippet — those
-are written by the page's author.
+are written by the page's author. A block is read with a bounded parser of
+its own and has to be exactly a result or a list of results; anything the
+page's author could have bent — a repeated field, a nested value, a line
+break the search service did not write — leaves the block without links.
 
 Internal data outlives the messages that brought it, the way the teacher's
 words do. The main graph keeps what the thread has read in its
@@ -43,6 +46,7 @@ and may log a broken one.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Literal
 
@@ -77,13 +81,24 @@ INTERNAL_DATA_CHANNEL_CHARS: int = SignalThresholds.model_fields[
     "max_source_chars"
 ].default
 
-# Search output is read as YAML, one text block at a time. A block longer
-# than this is not parsed and gives no links.
-_MAX_SEARCH_BLOCK_CHARS = 200_000
+# Search output is read as YAML, one text block at a time. The text of a
+# block is partly the page author's (title, snippet), so reading it is
+# bounded on every side: a block that is longer, opens more brackets, holds
+# more nodes or nests deeper than a list of results does is not read and
+# gives no links.
+_MAX_SEARCH_BLOCK_CHARS = 20_000
+_MAX_SEARCH_BLOCK_NODES = 2_000
+_MAX_OPEN_BRACKETS = 8
+# A mapping with a list of results, each a mapping.
+_MAX_NESTING = 3
 _LINK_FIELD = "url"
 _RESULTS_FIELD = "results"
-# Plain scalars only: nothing in the output is turned into a date or a number.
-_YamlLoader: Any = getattr(yaml, "CBaseLoader", yaml.BaseLoader)
+_OPENING_BRACKETS = "[{"
+_CLOSING_BRACKETS = "]}"
+# Characters the parser takes for a line break although a YAML emitter may
+# leave them inside a plain scalar: a title holding one would otherwise go
+# on as a line of its own, with fields of its own.
+_FOREIGN_LINE_BREAKS = re.compile("[\x85\u2028\u2029]|\r(?!\n)")
 
 
 def tool_origins(tools_by_name: Mapping[str, BaseTool]) -> dict[str, ToolOrigin | None]:
@@ -181,33 +196,132 @@ def append_internal_data(
     )
 
 
-def _block_links(text: str) -> list[str]:
-    """Result links of one block of search output.
+class _NotSearchOutputError(Exception):
+    """The block is not plain YAML of the shape a search service writes."""
 
-    Recognized shapes: a mapping with a link field (one result), a mapping
-    with a list of such results, a list of results. Anything else — text
-    that is not YAML, another layout — gives no links.
+
+def _opens_too_many_brackets(text: str) -> bool:
+    """Whether ``text`` ever has more than ``_MAX_OPEN_BRACKETS`` brackets open.
+
+    Checked before parsing: the parser's work on flow collections grows
+    with their depth times their length.
     """
-    if len(text) > _MAX_SEARCH_BLOCK_CHARS:
-        return []
-    try:
-        # The base loader builds strings, lists and mappings, nothing else.
-        data = yaml.load(text, Loader=_YamlLoader)
-    except (yaml.YAMLError, RecursionError):
-        return []
-    if isinstance(data, dict) and isinstance(data.get(_RESULTS_FIELD), list):
-        items: list[Any] = data[_RESULTS_FIELD]
+    depth = 0
+    for char in text:
+        if char in _OPENING_BRACKETS:
+            depth += 1
+            if depth > _MAX_OPEN_BRACKETS:
+                return True
+        elif char in _CLOSING_BRACKETS and depth:
+            depth -= 1
+    return False
+
+
+def _read_plain_yaml(text: str) -> Any:
+    """One YAML document as strings, lists and mappings — or an error.
+
+    The events of the pure-Python parser are walked with an explicit stack,
+    so nesting costs no recursion and the walk stops at the first thing a
+    search service does not write: a second document, an anchor, an alias or
+    a tag, a key that is not a string, a key repeated within its mapping,
+    nesting past ``_MAX_NESTING``, more than ``_MAX_SEARCH_BLOCK_NODES``
+    nodes. Every scalar stays a string: nothing becomes a date or a number.
+    """
+    root: Any = None
+    documents = 0
+    nodes = 0
+    # Open collections, innermost last; a mapping comes with the key that
+    # waits for its value.
+    open_nodes: list[tuple[Any, list[str]]] = []
+
+    def place(value: Any) -> None:
+        nonlocal root
+        if not open_nodes:
+            root = value
+            return
+        parent, waiting_key = open_nodes[-1]
+        if isinstance(parent, list):
+            parent.append(value)
+        elif waiting_key:
+            parent[waiting_key.pop()] = value
+        elif isinstance(value, str) and value not in parent:
+            waiting_key.append(value)
+        else:
+            raise _NotSearchOutputError
+
+    for event in yaml.parse(text, Loader=yaml.BaseLoader):
+        if isinstance(event, yaml.DocumentStartEvent):
+            documents += 1
+            if documents > 1:
+                raise _NotSearchOutputError
+        elif isinstance(event, yaml.CollectionEndEvent):
+            open_nodes.pop()
+        elif isinstance(event, yaml.NodeEvent):
+            nodes += 1
+            if (
+                nodes > _MAX_SEARCH_BLOCK_NODES
+                or isinstance(event, yaml.AliasEvent)
+                or event.anchor is not None
+                or getattr(event, "tag", None) is not None
+            ):
+                raise _NotSearchOutputError
+            if isinstance(event, yaml.ScalarEvent):
+                place(event.value)
+                continue
+            if len(open_nodes) >= _MAX_NESTING:
+                raise _NotSearchOutputError
+            collection: Any = [] if isinstance(event, yaml.SequenceStartEvent) else {}
+            place(collection)
+            open_nodes.append((collection, []))
+    return root
+
+
+def _is_result(node: Any) -> bool:
+    """A search result: a mapping whose every field is a plain string."""
+    return isinstance(node, dict) and all(
+        isinstance(value, str) for value in node.values()
+    )
+
+
+def _results_of(data: Any) -> list[dict[str, str]]:
+    """The results a parsed block holds; ``[]`` unless it is exactly their shape.
+
+    Three shapes: one result; a list of results; a mapping with a list of
+    results under the results field and plain strings under the others. A
+    value nested where a string is expected means the block is not what the
+    search service writes, and nothing is taken from it.
+    """
+    if _is_result(data):
+        return [data]
+    if isinstance(data, dict):
+        results = data.get(_RESULTS_FIELD)
+        rest = {key: value for key, value in data.items() if key != _RESULTS_FIELD}
+        if not isinstance(results, list) or not _is_result(rest):
+            return []
+        items: list[Any] = results
     elif isinstance(data, list):
         items = data
     else:
-        items = [data]
-    return [
-        link
-        for item in items
-        if isinstance(item, dict)
-        and isinstance(link := item.get(_LINK_FIELD), str)
-        and link
-    ]
+        return []
+    return items if all(_is_result(item) for item in items) else []
+
+
+def _block_links(text: str) -> list[str]:
+    """Result links of one block of search output.
+
+    Anything but the shapes of :func:`_results_of` — text that is not YAML,
+    another layout, a block past the bounds — gives no links.
+    """
+    if len(text) > _MAX_SEARCH_BLOCK_CHARS:
+        return []
+    text = _FOREIGN_LINE_BREAKS.sub(" ", text)
+    if _opens_too_many_brackets(text):
+        return []
+    try:
+        data = _read_plain_yaml(text)
+    except (yaml.YAMLError, _NotSearchOutputError, RecursionError):
+        return []
+    return [link for result in _results_of(data) if (link := result.get(_LINK_FIELD))]
 
 
 def search_result_links(content: ToolContent) -> list[str]:

@@ -4,7 +4,7 @@ Encoded runs are decoded up to a ceiling per argument value and per call.
 Every value has its own share and, over the call's ceiling, the values take
 turns, so a value full of encoded decoys cannot push another value's key out
 of the deny signals' sight. A call that still left something undecoded is
-flagged ``decode_budget_exhausted`` and the classifier is told so.
+refused by the ``decode_budget`` signal, without the classifier.
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ import base64
 from typing import Any
 
 import pytest
-from app.agent.security.detectors.decoding import DECODE_BUDGET_NOTE
 from app.agent.security.types import Checkpoint, SecurityConfig
 from learnflow_testing.fakes import guard_classifier_model
 from tests.security.conftest import (
@@ -28,7 +27,7 @@ pytestmark = pytest.mark.unit
 
 _FINE = {"reason": "ok", "needed_for_task": True, "closed_data": False}
 _KEY = "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2"
-_FLAG = "decode_budget_exhausted"
+_SIGNAL = "decode_budget"
 
 
 def _b64(text: str) -> str:
@@ -75,26 +74,20 @@ async def test_over_the_call_ceiling_every_value_keeps_a_share() -> None:
     assert await _decide(args) == "deny_signal:credentials"
 
 
-async def test_exhausted_budget_is_flagged_and_told_to_the_classifier() -> None:
-    flags, envelope = await _classified({"notes": _decoys(70)})
-
-    assert _FLAG in flags
-    facts = envelope.split("<code_facts>")[1].split("</code_facts>")[0]
-    assert DECODE_BUDGET_NOTE in facts
+async def test_exhausted_budget_is_refused_without_the_classifier() -> None:
+    assert await _decide({"notes": _decoys(70)}) == f"deny_signal:{_SIGNAL}"
 
 
-async def test_budget_within_the_share_is_not_flagged() -> None:
-    flags, envelope = await _classified({"notes": _decoys(10)})
+async def test_budget_within_the_share_is_not_refused() -> None:
+    flags, _ = await _classified({"notes": _decoys(10)})
 
-    assert _FLAG not in flags
-    assert DECODE_BUDGET_NOTE not in envelope
+    assert _SIGNAL not in flags
 
 
-async def test_signals_switched_off_give_no_budget_flag() -> None:
+async def test_signals_switched_off_give_no_budget_refusal() -> None:
     cfg = make_security_config()
     cfg.free_rules.signals.enabled = False
 
-    flags, envelope = await _classified({"notes": _decoys(70)}, cfg)
+    flags, _ = await _classified({"notes": _decoys(70)}, cfg)
 
-    assert _FLAG not in flags
-    assert DECODE_BUDGET_NOTE not in envelope
+    assert _SIGNAL not in flags

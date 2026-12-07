@@ -13,6 +13,45 @@ from app.agent.security.types import CredentialPattern, SignalContext
 CREDENTIALS_SIGNAL = "credentials"
 
 
+class CredentialFinder:
+    """What counts as a credential: known key shapes and the deployment's secrets.
+
+    One definition for the two places that need it: the credentials signal
+    refuses a call by it, and the decision log masks a target by it —
+    whichever way the call was decided.
+    """
+
+    def __init__(
+        self,
+        *,
+        patterns: Iterable[CredentialPattern],
+        deployment_secrets: Collection[str] = (),
+        min_secret_chars: int = 1,
+    ) -> None:
+        self._patterns = [(p.name, re.compile(p.regex)) for p in patterns]
+        # Too short a value would match ordinary text.
+        self._secrets = tuple(
+            s for s in deployment_secrets if len(s) >= min_secret_chars
+        )
+
+    def secret_in(self, text: str) -> bool:
+        """Whether ``text`` holds one of the deployment's secrets, exactly."""
+        return any(secret in text for secret in self._secrets)
+
+    def pattern_in(self, text: str) -> str | None:
+        """Name of the first key pattern found in ``text``; ``None`` — none."""
+        for name, pattern in self._patterns:
+            if pattern.search(text):
+                return name
+        return None
+
+    def found_in(self, texts: Iterable[str]) -> bool:
+        """Whether any of ``texts`` holds a secret or matches a key pattern."""
+        return any(
+            self.secret_in(text) or self.pattern_in(text) is not None for text in texts
+        )
+
+
 class CredentialsSignal:
     """Refuse a call that carries a credential.
 
@@ -26,24 +65,14 @@ class CredentialsSignal:
     name = CREDENTIALS_SIGNAL
 
     def __init__(
-        self,
-        *,
-        patterns: Iterable[CredentialPattern],
-        deployment_secrets: Collection[str],
-        min_secret_chars: int,
-        url_read_tools: Collection[str],
+        self, finder: CredentialFinder, *, url_read_tools: Collection[str]
     ) -> None:
-        self._patterns = [(p.name, re.compile(p.regex)) for p in patterns]
-        # Too short a value would match ordinary text.
-        self._secrets = tuple(
-            s for s in deployment_secrets if len(s) >= min_secret_chars
-        )
+        self._finder = finder
         self._url_read_tools = frozenset(url_read_tools)
 
     def inspect_call(self, view: CallView, ctx: SignalContext) -> SignalOutcome | None:
-        for text in view.all_texts():
-            if any(secret in text for secret in self._secrets):
-                return self._deny("deployment_secret")
+        if any(self._finder.secret_in(text) for text in view.all_texts()):
+            return self._deny("deployment_secret")
 
         exempt_path = None
         teacher_url = teacher_given_url(ctx.call, ctx, self._url_read_tools)
@@ -55,9 +84,9 @@ class CredentialsSignal:
         texts = [v.text for v in view.values if v.is_key or v.path != exempt_path]
         texts.extend(d.text for d in view.decoded if d.path != exempt_path)
         for text in texts:
-            for name, pattern in self._patterns:
-                if pattern.search(text):
-                    return self._deny(name)
+            name = self._finder.pattern_in(text)
+            if name is not None:
+                return self._deny(name)
         return None
 
     @staticmethod
@@ -67,4 +96,4 @@ class CredentialsSignal:
         )
 
 
-__all__ = ["CREDENTIALS_SIGNAL", "CredentialsSignal"]
+__all__ = ["CREDENTIALS_SIGNAL", "CredentialFinder", "CredentialsSignal"]

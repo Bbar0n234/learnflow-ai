@@ -248,14 +248,22 @@ async def check_in_waves(
     When one check of a wave fails — or the node is cancelled — the checking
     is closed: the other checks of the wave are cancelled and awaited, and
     none of them reaches ``on_decided`` afterwards. A call must not start
-    running once its node has already failed.
+    running once its node has already failed. The checking closes before
+    any other check hears of it: a failing check closes it on its way out,
+    and a cancelled node closes it before it cancels the checks — so a check
+    that answers despite being cancelled finds it closed already.
     """
     pending = [(p, p.route) for p in planned if p.route is not None]
     consecutive = context.consecutive_denials
     closed = False
 
     async def decide(call: PlannedCall, route: CallRoute, count: int) -> GuardResult:
-        result = await _check(guard, route, context, count)
+        nonlocal closed
+        try:
+            result = await _check(guard, route, context, count)
+        except BaseException:
+            closed = True
+            raise
         if not closed:
             on_decided(call, result)
         return result
@@ -267,7 +275,13 @@ async def check_in_waves(
             for call, route in wave
         ]
         try:
-            results = await asyncio.gather(*checks)
+            # ``wait`` and not ``gather``: when the node is cancelled, ``wait``
+            # is interrupted without touching the checks, so the handler
+            # below closes the checking first and cancels them after.
+            await asyncio.wait(checks, return_when=asyncio.FIRST_EXCEPTION)
+            # A finished check that failed raises here; without a failure
+            # every check of the wave has finished.
+            results = [check.result() for check in checks if check.done()]
         except BaseException:
             closed = True
             for check in checks:

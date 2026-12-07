@@ -9,7 +9,9 @@ Decoding has a budget, and decoys must not spend it for the value that
 matters: every argument value has its own share, the longest encoded runs of
 a value are decoded first, and when the call as a whole holds more than the
 ceiling, the values take turns. A call that still left something undecoded
-is marked (``CallView.decode_budget_exhausted``).
+is marked (``CallView.decode_budget_exhausted``) and refused by the
+``decode_budget`` signal: the budget is far above what an ordinary argument
+holds, and what was not decoded was not read.
 """
 
 from __future__ import annotations
@@ -36,16 +38,6 @@ _MIN_DECODE_CHARS = 16
 # call: a crafted argument must not turn one check into an unbounded fan-out.
 _MAX_DECODED_PER_VALUE = 64
 _MAX_DECODED_PER_CALL = 512
-
-# Flag of a call whose decoding stopped at a budget: part of its encoded
-# content was never read by the signals.
-DECODE_BUDGET_FLAG = "decode_budget_exhausted"
-# What the classifier is told about such a call.
-DECODE_BUDGET_NOTE = (
-    "The arguments hold more encoded strings than were decoded: part of the"
-    " encoded content was not read. Judge every string that is not shown"
-    " decoded as content you cannot see."
-)
 
 # Share of control characters above which decoded bytes count as binary, not text.
 _MAX_CONTROL_SHARE = 0.05
@@ -76,7 +68,7 @@ class DecodedText:
 @dataclass(frozen=True)
 class CallView:
     """``decode_budget_exhausted`` — some encoded text of the call was left
-    undecoded: the signals and the classifier have not seen all of it."""
+    undecoded: the signals have not read all of it."""
 
     values: tuple[ArgValue, ...]
     decoded: tuple[DecodedText, ...]
@@ -279,8 +271,6 @@ def build_call_view(content: str, ctx: SignalContext) -> CallView:
 
 __all__ = [
     "BASE64_RUN",
-    "DECODE_BUDGET_FLAG",
-    "DECODE_BUDGET_NOTE",
     "DECODE_DEPTH",
     "HEX_RUN",
     "ArgValue",

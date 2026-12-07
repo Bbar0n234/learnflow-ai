@@ -58,6 +58,24 @@
 
 Итоговый grep по `backend/app backend/tests configs packages services` — три допустимых совпадения: английское «Paired with» в прозе (`backend/tests/chat/conftest.py:697`, `services/executor/tests/conftest.py:61`) и `EXECUTOR_CANARY_SECRET` — имя-приманка в тесте изоляции окружения executor (`services/executor/tests/runner/test_run_job.py:85`). `grep CANARY` по env-файлам и `docker-compose.yml` пуст.
 
+## Проверка тестировщика
+
+Независимый прогон на закоммиченном состоянии: блокеров и существенных дефектов нет.
+
+- **Полные проверки:** числа совпали с отчётом исполнителя — `make check` зелёный, бэкенд 1342 passed и 1 deselected, siem-service 21, executor 102, контракты 58.
+- **Остатки:** grep по списку DoD в бэкенде, пакетах, сервисах, конфигах, env-файлах, `docker-compose.yml` и `.github/` дефектов не нашёл. Все совпадения — либо история схемы (две миграции), либо несвязанные слова, либо оставленное T1.
+- **Миграции с нуля** на чистом `postgres:16-alpine`: `upgrade` до head, `downgrade` на шаг, снова `upgrade`; `alembic check` дрейфа не видит.
+- **Старт приложения** с полным lifespan в обоих положениях `LLM_DEFENSE_ENABLED` проходит. Автотеста на это нет — пробел был и до D1; передан T1.
+- **Остающееся поведение** (проверка результата инструмента, проверка описаний MCP, заглушка без блокировки треда) покрыто тестами и зелёное.
+- **Ослабления тестов** под снос не найдено: три теста удалены как дубли, их покрытие названо.
+
+Мелкие находки, переданы T1 (его файлы):
+
+- `backend/app/agent/tool_guards.py:159` — докстринг `guard_tool_result` упоминает fragment-детектор;
+- `backend/app/agent/tool_guards.py:345` и `packages/testing/learnflow_testing/fakes.py:127` — формулировки «redaction» и «block» от старой логики;
+- `configs/prompts/security-classifier.txt`, блоки `<boundary_model>` и `<calibration>` — остатки про исходящие точки;
+- `Checkpoint.TOOL_CALL_ARG` и `Direction.OUTBOUND` без вызывающего кода.
+
 ## Состояние после D1
 
 Вход для планировщика T1.

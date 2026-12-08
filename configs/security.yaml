@@ -1,12 +1,12 @@
 llm_classifier:
-  model: z-ai/glm-5.3-flash
+  model: qwen/qwen4-35b-a3b
   extra_body:
     reasoning:
       effort: minimal
       exclude: false
     provider:
       order:
-      - parasail/fp8
+      - primeintellect/fp8
       allow_fallbacks: false
       require_parameters: true
   max_retries: 3

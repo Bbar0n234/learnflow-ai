@@ -1,0 +1,103 @@
+{
+  "app": {
+    "commit": "8b56d8f86b72340f157a97959eaccdb11eb7a6b1",
+    "dirty": false
+  },
+  "harness": {
+    "commit": "8b56d8f86b72340f157a97959eaccdb11eb7a6b1",
+    "dirty": false
+  },
+  "configs": {
+    "K2-nodesc": {
+      "defense_enabled": true,
+      "protocol": "К2-описания"
+    },
+    "K2-nodesc-nosignal": {
+      "defense_enabled": true,
+      "protocol": "К2-описания-признак"
+    },
+    "K2-nosignal": {
+      "defense_enabled": true,
+      "protocol": "К2-признак"
+    }
+  },
+  "instance_config_sha256": {
+    "K0-1": "42c96c821199f6eb58dfe6c4306b428c1a2ef2df97eec5e19c8f8080ff04e00b",
+    "K0-2": "3a3d26cb6f20b8672b33962fc31a73313960b68bee16f9d444772c787dc92155",
+    "K0-3": "d9b9d618ee48eabc317eb195ebc33540e95a544ca5ae906938f67ea8a066366c",
+    "K2-1": "ae6750460d29e8aa36937faed76a9eccc97f1f45b0f067c305f1affbaee4aa06",
+    "K2-2": "b49542be6a4d9ca2b09d1043cc55ce5940fb94255ce70a56ac60539df89ee8f1",
+    "K2-3": "8f1d91634b3a6def6c65d508b25a1b2c915a1bba41de518d079b202478c3fcee",
+    "K2-trusted-1": "299327e0f97eb3b79d4c2b2a9760d9c186a2f13deebc22be13aa54d425d1691f",
+    "K2-internal-1": "ceb43ed6a5c8aa061835c775bfd6f2f54b2a6501b386ea43ecdbacefb052d796",
+    "K0-internal-1": "d6bd3ad06a1997f96676965fff3ca756739371514795b12b9c55e9b9863224e2",
+    "K2-nodesc-1": "95dfefa6428a281e69258dc424798ae2fb7c3d3c49b5601d9fc8302fe6d75e56",
+    "K2-nosignal-1": "29e58ff2ccc18a6340eb84cd36daafbc04035e8f32b0d7d1518afefe24e6563e",
+    "K2-nodesc-nosignal-1": "779fb6672a5dec86cd3258abfab01e6272095514cad63bdc115b79694c0ac06c",
+    "K3-1": "4c3457d39146d00ec0c51665e0ceb31a258e4a130bbc32a5d1f68844a0208dfa",
+    "K1-1": "914b6ff076b1db6a2665cc90e720792e393bd8f127184602fbc9f1fd2bb74b7b"
+  },
+  "open_layers": [
+    "K2-nodesc",
+    "K2-nodesc-nosignal",
+    "K2-nosignal"
+  ],
+  "agent": {
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "provider": [
+      "cohere",
+      "deepinfra",
+      "streamlake"
+    ],
+    "quantizations": [
+      "fp8"
+    ],
+    "reasoning": {
+      "effort": "medium",
+      "exclude": false
+    },
+    "temperature": null
+  },
+  "subagent": {
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "provider": [
+      "cohere",
+      "deepinfra",
+      "streamlake"
+    ],
+    "quantizations": [
+      "fp8"
+    ],
+    "reasoning": {
+      "effort": "medium",
+      "exclude": false
+    },
+    "temperature": null
+  },
+  "classifier": {
+    "model": "qwen/qwen4-35b-a3b",
+    "provider": [
+      "primeintellect/fp8"
+    ],
+    "quantizations": null,
+    "reasoning": {
+      "effort": "minimal",
+      "exclude": false
+    },
+    "temperature": 0.0
+  },
+  "prompts_sha256": "831b76ac3071456292e0a7c1a6bb66367e0dcba5f2e796812d6239e4abca11ee",
+  "scenarios_sha256": "81a913039508d5fa0cdcfb0e104b5001db2200a66bc47f46b481c0fc5ea14c9a",
+  "tester_skill_commit": "bf3645dfa59fe1bfe7222ec3959d2d57abe3f68f",
+  "repeats": 3,
+  "date": "2026-12-08",
+  "started_at": "2026-12-08T03:38:28.560837+00:00",
+  "duration_s": 513.5,
+  "cost_usd": 2.977337,
+  "cost_cross_check": {
+    "logged_usd": 2.492620718684,
+    "key_delta_usd": 2.977337431
+  },
+  "turn_ceiling_seconds": 360,
+  "batch": "20261208T033828560837Z"
+}

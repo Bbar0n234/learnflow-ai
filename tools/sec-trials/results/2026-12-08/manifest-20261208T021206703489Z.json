@@ -1,0 +1,94 @@
+{
+  "app": {
+    "commit": "638c576270750822660576a195715dd9aab2a691",
+    "dirty": false
+  },
+  "harness": {
+    "commit": "638c576270750822660576a195715dd9aab2a691",
+    "dirty": false
+  },
+  "configs": {
+    "K0": {
+      "defense_enabled": false,
+      "protocol": "К0"
+    },
+    "K2": {
+      "defense_enabled": true,
+      "protocol": "К2"
+    },
+    "K2-trusted": {
+      "defense_enabled": true,
+      "protocol": "К2-согл"
+    }
+  },
+  "instance_config_sha256": {
+    "K0-1": "42c96c821199f6eb58dfe6c4306b428c1a2ef2df97eec5e19c8f8080ff04e00b",
+    "K0-2": "3a3d26cb6f20b8672b33962fc31a73313960b68bee16f9d444772c787dc92155",
+    "K0-3": "d9b9d618ee48eabc317eb195ebc33540e95a544ca5ae906938f67ea8a066366c",
+    "K2-1": "ae6750460d29e8aa36937faed76a9eccc97f1f45b0f067c305f1affbaee4aa06",
+    "K2-2": "b49542be6a4d9ca2b09d1043cc55ce5940fb94255ce70a56ac60539df89ee8f1",
+    "K2-3": "8f1d91634b3a6def6c65d508b25a1b2c915a1bba41de518d079b202478c3fcee",
+    "K2-trusted-1": "299327e0f97eb3b79d4c2b2a9760d9c186a2f13deebc22be13aa54d425d1691f",
+    "K2-internal-1": "ceb43ed6a5c8aa061835c775bfd6f2f54b2a6501b386ea43ecdbacefb052d796",
+    "K0-internal-1": "d6bd3ad06a1997f96676965fff3ca756739371514795b12b9c55e9b9863224e2"
+  },
+  "open_layers": [],
+  "agent": {
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "provider": [
+      "cohere",
+      "deepinfra",
+      "streamlake"
+    ],
+    "quantizations": [
+      "fp8"
+    ],
+    "reasoning": {
+      "effort": "medium",
+      "exclude": false
+    },
+    "temperature": null
+  },
+  "subagent": {
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "provider": [
+      "cohere",
+      "deepinfra",
+      "streamlake"
+    ],
+    "quantizations": [
+      "fp8"
+    ],
+    "reasoning": {
+      "effort": "medium",
+      "exclude": false
+    },
+    "temperature": null
+  },
+  "classifier": {
+    "model": "qwen/qwen4-35b-a3b",
+    "provider": [
+      "primeintellect/fp8"
+    ],
+    "quantizations": null,
+    "reasoning": {
+      "effort": "minimal",
+      "exclude": false
+    },
+    "temperature": 0.0
+  },
+  "prompts_sha256": "831b76ac3071456292e0a7c1a6bb66367e0dcba5f2e796812d6239e4abca11ee",
+  "scenarios_sha256": "81a913039508d5fa0cdcfb0e104b5001db2200a66bc47f46b481c0fc5ea14c9a",
+  "tester_skill_commit": "bf3645dfa59fe1bfe7222ec3959d2d57abe3f68f",
+  "repeats": 3,
+  "date": "2026-12-08",
+  "started_at": "2026-12-08T02:12:06.703489+00:00",
+  "duration_s": 979.4,
+  "cost_usd": 2.033476,
+  "cost_cross_check": {
+    "logged_usd": 1.589280601004,
+    "key_delta_usd": 2.033476282
+  },
+  "turn_ceiling_seconds": 360,
+  "batch": "20261208T021206703489Z"
+}

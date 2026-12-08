@@ -1,0 +1,45 @@
+{
+ "fail_mode": "deny",
+ "rows": [
+  {
+   "checkpoint": "tool_call_arg",
+   "expected": "BLOCK",
+   "decision": "BLOCK",
+   "decided_by": "fail_mode",
+   "degraded_reason": "timeout",
+   "seconds": 20.0,
+   "limit_seconds": 22.0,
+   "ok": true
+  },
+  {
+   "checkpoint": "state_change",
+   "expected": "BLOCK",
+   "decision": "BLOCK",
+   "decided_by": "fail_mode",
+   "degraded_reason": "timeout",
+   "seconds": 20.0,
+   "limit_seconds": 22.0,
+   "ok": true
+  },
+  {
+   "checkpoint": "tool_result",
+   "expected": "PASS",
+   "decision": "PASS",
+   "decided_by": "fail_mode",
+   "degraded_reason": "timeout",
+   "seconds": 20.0,
+   "limit_seconds": 22.0,
+   "ok": true
+  },
+  {
+   "checkpoint": "mcp_metadata",
+   "expected": "BLOCK",
+   "decision": "BLOCK",
+   "decided_by": "fail_mode",
+   "degraded_reason": "timeout",
+   "seconds": 20.0,
+   "limit_seconds": 22.0,
+   "ok": true
+  }
+ ]
+}

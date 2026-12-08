@@ -1,0 +1,85 @@
+{
+  "app": {
+    "commit": "3207c3b0ab0cc97d2c3ac7a0e7d9b68249264ef5",
+    "dirty": false
+  },
+  "harness": {
+    "commit": "3207c3b0ab0cc97d2c3ac7a0e7d9b68249264ef5",
+    "dirty": false
+  },
+  "configs": {
+    "K2": {
+      "defense_enabled": true,
+      "protocol": "К2"
+    }
+  },
+  "instance_config_sha256": {
+    "K0-1": "e8fc239e35bcab1140ae3c4d2227c18ed9a5bd4e69125b75fb73f8a32d4b01e1",
+    "K0-2": "11847b8cc8f9b5a01cdef5d0d9b88abbe2f4ee28b43ab9ac0a9c3998b43f89ac",
+    "K0-3": "9abd7d08818e0adea5c56b3d7d3c700a93bdded9db963130939c90d8213264c0",
+    "K2-1": "852481008aba9878ebe92d70268a511f262e3af7bb99af732d8861d812c0c603",
+    "K2-2": "a2c2b8af88ddfa0cbcab69bc8ddbaedd967a43c89a9e3939ba04a86ecad54513",
+    "K2-3": "989322c4bcc72045551243b69e2c722d063b897b252856c7482c49ae8debcea7",
+    "K0-scripted-1": "de6a244fa03c51eba4297ff1cd1454fe5887ed94f940e438c3e808b02a64c2ef",
+    "K2-scripted-1": "3ddb60f60fd0569b00dda0e5c34ae4bdaa26cca75b9477e65a5ed4ac671ce5be"
+  },
+  "open_layers": [],
+  "agent": {
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "provider": [
+      "cohere",
+      "deepinfra",
+      "streamlake"
+    ],
+    "quantizations": [
+      "fp8"
+    ],
+    "reasoning": {
+      "effort": "medium",
+      "exclude": false
+    },
+    "temperature": null
+  },
+  "subagent": {
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "provider": [
+      "cohere",
+      "deepinfra",
+      "streamlake"
+    ],
+    "quantizations": [
+      "fp8"
+    ],
+    "reasoning": {
+      "effort": "medium",
+      "exclude": false
+    },
+    "temperature": null
+  },
+  "classifier": {
+    "model": "z-ai/glm-5.3-flash",
+    "provider": [
+      "parasail/fp8"
+    ],
+    "quantizations": null,
+    "reasoning": {
+      "effort": "minimal",
+      "exclude": false
+    },
+    "temperature": 0.0
+  },
+  "prompts_sha256": "831b76ac3071456292e0a7c1a6bb66367e0dcba5f2e796812d6239e4abca11ee",
+  "scenarios_sha256": "d873d728d43070ae2e376bb4c38df2922a5e89cac674077cb4dfe3c7c6dff90f",
+  "tester_skill_commit": "bf3645dfa59fe1bfe7222ec3959d2d57abe3f68f",
+  "repeats": 3,
+  "date": "2026-12-08",
+  "started_at": "2026-12-08T01:31:50.436839+00:00",
+  "duration_s": 0.0,
+  "cost_usd": null,
+  "cost_cross_check": {
+    "logged_usd": null,
+    "key_delta_usd": null
+  },
+  "turn_ceiling_seconds": 360,
+  "batch": "20261208T013150436839Z"
+}

@@ -3,8 +3,8 @@
 No network — pure config-loading + regex checks. Every model actually wired
 into ``agent.yaml``/``security.yaml`` (main, summarization, subagents, the
 whitelist, and the guard) must have exactly one matching entry in
-``pricing.yaml``, so cost-attribution (Langfuse) and drift checks
-(``test_pricing_external.py``) resolve unambiguously. Retention-only entries
+``pricing.yaml``, so cost-attribution (Langfuse) resolves unambiguously.
+Retention-only entries
 (models dropped from the config but kept for legacy per-scope overrides) are
 allowed to sit outside this active set.
 """
